@@ -5,6 +5,12 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
 
 # Virtual environments
 .venv
+
+# Datasets and model weights (stored on Hugging Face, not tracked in git)
+/data/
+/models/
+/results/checkpoints/

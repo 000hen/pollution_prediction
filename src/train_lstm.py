@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch import nn
@@ -23,7 +22,7 @@ SEED = 42
 
 
 def fake_dataset(window: int, num_features: int = 11, n: int = 2000):
-    """產生假資料：y 是最後一小時第 0 個特徵加上雜訊，讓模型學得起來。"""
+    """產生假資料（已正規化）：y 是最後一小時 PM2.5（第 0 欄）加上雜訊。"""
     rng = np.random.default_rng(SEED)
     x = rng.normal(size=(n, window, num_features)).astype(np.float32)
     y = np.repeat(x[:, -1, :1], 6, axis=1) + 0.1 * rng.normal(size=(n, 6))
@@ -33,13 +32,15 @@ def fake_dataset(window: int, num_features: int = 11, n: int = 2000):
 
 
 def load_data(window: int, features: str, fake: bool):
-    if fake:
-        return fake_dataset(window)
-    # TODO(#6): 等 load_dataset 完成後確認模組名稱與參數；
-    # 若回傳的 y 是正規化後的值，評估前要先反正規化回 μg/m³。
-    from src.dataset import load_dataset
+    """回傳 (X_train, y_train, X_val, y_val, X_test, y_test), (pm25_mean, pm25_std)。
 
-    return load_dataset(window, features)
+    X、y 都是正規化後的值；PM2.5 的 mean / std 用來把預測轉回 μg/m³。
+    """
+    if fake:
+        return fake_dataset(window), (30.0, 10.0)
+    # TODO(#6): load_dataset 完成後在這裡接上，並從 train 上 fit 的 scaler
+    # 取出 PM2.5 的 mean / std。在那之前直接報錯，避免寫入單位錯誤的結果。
+    raise NotImplementedError("真實資料要等 #6 的 load_dataset 完成，目前請用 --fake")
 
 
 def train(model, x_train, y_train, x_val, y_val, args, device):
@@ -89,6 +90,12 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
 
 
 def plot_loss(history, path: Path) -> None:
+    try:
+        import matplotlib.pyplot as plt  # 不是專案必要依賴，沒裝就跳過畫圖
+    except ImportError:
+        print("matplotlib 未安裝，略過 loss 曲線（可用 uv pip install matplotlib 安裝）")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
     plt.figure(figsize=(6, 4))
     plt.plot(history["train"], label="train")
     plt.plot(history["val"], label="val")
@@ -119,7 +126,7 @@ def main() -> None:
     np.random.seed(SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    x_train, y_train, x_val, y_val, x_test, y_test = load_data(
+    (x_train, y_train, x_val, y_val, x_test, y_test), (pm_mean, pm_std) = load_data(
         args.window, args.features, args.fake
     )
     model = LSTMModel(
@@ -137,10 +144,11 @@ def main() -> None:
         out_dir / "loss.png" if args.fake else Path("results/figures/lstm_loss.png")
     )
     model.save(out_dir, metadata={"lr": args.lr, "batch_size": args.batch_size, "seed": SEED})
-    fig_path.parent.mkdir(parents=True, exist_ok=True)
     plot_loss(history, fig_path)
 
-    y_pred = model.predict(x_test)
+    # 反正規化回 μg/m³ 再算指標（AGENTS.md 實驗約定）
+    y_test = y_test * pm_std + pm_mean
+    y_pred = model.predict(x_test) * pm_std + pm_mean
     if args.fake:
         metrics = evaluate(y_test, y_pred)
     else:

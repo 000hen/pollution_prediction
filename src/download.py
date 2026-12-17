@@ -10,8 +10,8 @@ Authentication:
     Never commit API keys to git.
 
 CLI usage:
-    # Download candidate stations for 2022-01..2024-12
-    uv run python -m src.download download --start 2022-01 --end 2024-12
+    # Download candidate stations for 2023-01..2025-12 (concurrently)
+    uv run python -m src.download download --start 2023-01 --end 2025-12 --workers 4
 
     # Inspect available itemengname items and candidate station completeness
     uv run python -m src.download inspect
@@ -20,11 +20,13 @@ CLI usage:
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import io
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -33,11 +35,12 @@ import requests
 
 API_BASE_URL = "https://data.moenv.gov.tw/api/v2/aqx_p_15"
 DEFAULT_RAW_DIR = Path("data/raw")
-DEFAULT_START_MONTH = "2022-01"
-DEFAULT_END_MONTH = "2024-12"
+DEFAULT_START_MONTH = "2023-01"
+DEFAULT_END_MONTH = "2025-12"
 DEFAULT_CANDIDATE_SITES = ("板橋", "古亭", "忠明")
 DEFAULT_PAGE_LIMIT = 1000
 DEFAULT_TIMEOUT = 60
+DEFAULT_MAX_WORKERS = 4
 
 EXPECTED_RAW_ITEMS = (
     "PM2.5",
@@ -53,7 +56,6 @@ EXPECTED_RAW_ITEMS = (
 )
 
 RAW_MONITOR_VALUE_COLUMNS = tuple(f"monitorvalue{h:02d}" for h in range(24))
-NON_NUMERIC_MARKERS = {"", "#", "*", "x", "X", "-", "NR", "ND", "NA", "N/A", "null"}
 
 
 def iter_year_months(start_month: str, end_month: str) -> list[tuple[int, int]]:
@@ -85,6 +87,24 @@ def iter_year_months(start_month: str, end_month: str) -> list[tuple[int, int]]:
         else:
             month += 1
     return months
+
+
+def month_date_bounds(year: int, month: int) -> tuple[str, str]:
+    """Return ``('YYYY-MM-01', 'YYYY-MM-<last_day>')`` for ``(year, month)``."""
+    last_day = calendar.monthrange(year, month)[1]
+    return f"{year:04d}-{month:02d}-01", f"{year:04d}-{month:02d}-{last_day:02d}"
+
+
+def build_moenv_filters(
+    start_date: str,
+    end_date: str,
+    site: str | None = None,
+) -> str:
+    """Build MOENV API v2 ``filters`` expression for date range and optional site."""
+    parts = [f"monitordate,GE,{start_date}", f"monitordate,LE,{end_date}"]
+    if site is not None:
+        parts.insert(0, f"sitename,EQ,{site}")
+    return "|".join(parts)
 
 
 def _resolve_api_key(api_key: str | None) -> str:
@@ -161,8 +181,12 @@ def fetch_month_rows(
     timeout: int = DEFAULT_TIMEOUT,
     max_retries: int = 3,
 ) -> tuple[list[str], list[dict[str, str]]]:
-    """Fetch all rows for one ``(year, month)`` from MOENV ``AQX_P_15`` API."""
-    year_month = f"{year:04d}_{month:02d}"
+    """Fetch rows for one ``(year, month)`` from MOENV ``AQX_P_15`` API.
+
+    Note: MOENV API v2 ignores ``year_month`` on ``aqx_p_15`` and requires
+    ``filters=monitordate,GE,...|monitordate,LE,...`` to scope by date.
+    """
+    start_date, end_date = month_date_bounds(year, month)
     owns_session = session is None
     sess = session or requests.Session()
 
@@ -174,16 +198,15 @@ def fetch_month_rows(
     try:
         for site in filter_targets:
             offset = 0
+            filters = build_moenv_filters(start_date, end_date, site=site)
             while True:
                 params: dict[str, Any] = {
                     "format": "csv",
-                    "year_month": year_month,
+                    "filters": filters,
                     "limit": limit,
                     "offset": offset,
                     "api_key": api_key,
                 }
-                if site is not None:
-                    params["filters"] = f"sitename,EQ,{site}"
 
                 response = _request_with_retry(
                     sess,
@@ -197,8 +220,20 @@ def fetch_month_rows(
                     fieldnames = page_fields
                 if not page_rows:
                     break
-                all_rows.extend(page_rows)
+
+                # Guard against API returning out-of-range dates if filters ever change.
+                in_range = [
+                    r
+                    for r in page_rows
+                    if start_date <= r.get("monitordate", "") <= end_date
+                ]
+                all_rows.extend(in_range)
+
                 if len(page_rows) < limit:
+                    break
+                # Stop early if server returned descending dates already older than start_date.
+                page_dates = [r.get("monitordate", "") for r in page_rows if r.get("monitordate")]
+                if page_dates and max(page_dates) < start_date:
                     break
                 offset += limit
     finally:
@@ -206,6 +241,42 @@ def fetch_month_rows(
             sess.close()
 
     return fieldnames, all_rows
+
+
+def _download_single_month(
+    year: int,
+    month: int,
+    *,
+    out_dir: Path,
+    api_key: str,
+    sites: list[str] | None,
+    force: bool,
+    limit: int,
+    session: requests.Session | None = None,
+) -> tuple[Path | None, int, bool]:
+    """Download one month CSV; returns ``(path, num_rows, skipped)``."""
+    dest = out_dir / f"AQX_P_15_{year:04d}_{month:02d}.csv"
+    if dest.exists() and dest.stat().st_size > 0 and not force:
+        return dest, 0, True
+
+    fieldnames, rows = fetch_month_rows(
+        year,
+        month,
+        api_key=api_key,
+        sites=sites,
+        limit=limit,
+        session=session,
+    )
+    if not rows:
+        return None, 0, False
+
+    tmp_dest = dest.with_suffix(".csv.tmp")
+    with tmp_dest.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp_dest.replace(dest)
+    return dest, len(rows), False
 
 
 def download_range(
@@ -217,51 +288,78 @@ def download_range(
     sites: Iterable[str] | None = DEFAULT_CANDIDATE_SITES,
     force: bool = False,
     limit: int = DEFAULT_PAGE_LIMIT,
+    max_workers: int = DEFAULT_MAX_WORKERS,
     session: requests.Session | None = None,
+    verbose: bool = True,
 ) -> list[Path]:
-    """Download monthly ``AQX_P_15`` CSV files into ``output_dir``."""
+    """Download monthly ``AQX_P_15`` CSV files into ``output_dir`` concurrently."""
     resolved_key = _resolve_api_key(api_key)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     months = iter_year_months(start_month, end_month)
+    site_list = [s.strip() for s in sites if s.strip()] if sites is not None else None
+    total = len(months)
     saved_paths: list[Path] = []
-    owns_session = session is None
-    sess = session or requests.Session()
 
-    try:
-        for year, month in months:
-            dest = out_dir / f"AQX_P_15_{year:04d}_{month:02d}.csv"
-            if dest.exists() and dest.stat().st_size > 0 and not force:
-                saved_paths.append(dest)
-                continue
-
-            fieldnames, rows = fetch_month_rows(
+    # Use sequential execution when a custom session is injected (e.g. unit tests) or workers <= 1.
+    if session is not None or max_workers <= 1:
+        for idx, (year, month) in enumerate(months, start=1):
+            path, nrows, skipped = _download_single_month(
                 year,
                 month,
+                out_dir=out_dir,
                 api_key=resolved_key,
-                sites=sites,
+                sites=site_list,
+                force=force,
                 limit=limit,
-                session=sess,
+                session=session,
             )
-            if not rows:
+            if path is not None:
+                saved_paths.append(path)
+                if verbose:
+                    status = "skipped (exists)" if skipped else f"{nrows} rows"
+                    print(f"[{idx}/{total}] {year:04d}-{month:02d}: {status}", flush=True)
+            elif verbose:
+                print(f"[{idx}/{total}] {year:04d}-{month:02d}: no rows returned", file=sys.stderr, flush=True)
+        return saved_paths
+
+    completed = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        future_map = {
+            pool.submit(
+                _download_single_month,
+                year,
+                month,
+                out_dir=out_dir,
+                api_key=resolved_key,
+                sites=site_list,
+                force=force,
+                limit=limit,
+                session=None,
+            ): (year, month)
+            for year, month in months
+        }
+        results: dict[tuple[int, int], Path] = {}
+        for future in as_completed(future_map):
+            year, month = future_map[future]
+            path, nrows, skipped = future.result()
+            completed += 1
+            if path is not None:
+                results[(year, month)] = path
+                if verbose:
+                    status = "skipped (exists)" if skipped else f"{nrows} rows"
+                    print(f"[{completed}/{total}] {year:04d}-{month:02d}: {status}", flush=True)
+            elif verbose:
                 print(
-                    f"[warn] No rows returned for {year:04d}-{month:02d}; skipping write.",
+                    f"[{completed}/{total}] {year:04d}-{month:02d}: no rows returned",
                     file=sys.stderr,
+                    flush=True,
                 )
-                continue
 
-            tmp_dest = dest.with_suffix(".csv.tmp")
-            with tmp_dest.open("w", newline="", encoding="utf-8") as fh:
-                writer = csv.DictWriter(fh, fieldnames=fieldnames)
-                writer.writeheader()
-                writer.writerows(rows)
-            tmp_dest.replace(dest)
-            saved_paths.append(dest)
-    finally:
-        if owns_session:
-            sess.close()
-
+    for ym in months:
+        if ym in results:
+            saved_paths.append(results[ym])
     return saved_paths
 
 
@@ -269,6 +367,9 @@ def inspect_raw_dir(
     raw_dir: str | Path = DEFAULT_RAW_DIR,
     expected_items: Iterable[str] = EXPECTED_RAW_ITEMS,
     candidate_sites: Iterable[str] | None = DEFAULT_CANDIDATE_SITES,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """Inspect downloaded ``AQX_P_15`` CSV files for items and station completeness."""
     root = Path(raw_dir)
@@ -291,6 +392,12 @@ def inspect_raw_dir(
 
     combined["itemengname"] = combined["itemengname"].astype(str).str.strip()
     combined["sitename"] = combined["sitename"].astype(str).str.strip()
+    if "monitordate" in combined.columns:
+        combined["monitordate"] = combined["monitordate"].astype(str).str.strip()
+        if start_date is not None:
+            combined = combined[combined["monitordate"] >= start_date]
+        if end_date is not None:
+            combined = combined[combined["monitordate"] <= end_date]
 
     expected_list = list(expected_items)
     available_items = sorted(combined["itemengname"].dropna().unique().tolist())
@@ -392,6 +499,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dl.add_argument("--api-key", default=None, help="MOENV API key (defaults to MOENV_API_KEY)")
     p_dl.add_argument("--force", action="store_true", help="Re-download existing monthly files")
     p_dl.add_argument("--limit", type=int, default=DEFAULT_PAGE_LIMIT, help="API page size")
+    p_dl.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_MAX_WORKERS,
+        help="Number of concurrent download workers",
+    )
 
     p_inspect = sub.add_parser("inspect", help="Inspect downloaded raw CSV files")
     p_inspect.add_argument("--raw-dir", default=str(DEFAULT_RAW_DIR), help="Raw CSV directory")
@@ -401,6 +514,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=list(DEFAULT_CANDIDATE_SITES),
         help="Candidate stations to summarize (pass 'all' for all stations in files)",
     )
+    p_inspect.add_argument("--start-date", default=None, help="Optional start date (YYYY-MM-DD)")
+    p_inspect.add_argument("--end-date", default=None, help="Optional end date (YYYY-MM-DD)")
 
     return parser
 
@@ -417,11 +532,17 @@ def main(argv: list[str] | None = None) -> int:
             sites=sites,
             force=args.force,
             limit=args.limit,
+            max_workers=args.workers,
         )
         print(f"Downloaded/verified {len(paths)} monthly files in {args.output_dir}")
     elif args.command == "inspect":
         sites = None if args.sites == ["all"] else args.sites
-        report = inspect_raw_dir(raw_dir=args.raw_dir, candidate_sites=sites)
+        report = inspect_raw_dir(
+            raw_dir=args.raw_dir,
+            candidate_sites=sites,
+            start_date=args.start_date,
+            end_date=args.end_date,
+        )
         print(format_inspection_report(report))
     return 0
 

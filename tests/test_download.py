@@ -79,7 +79,10 @@ def test_fetch_month_rows_paginates_until_short_page() -> None:
     assert session.get.call_count == 2
     assert session.get.call_args_list[0].kwargs["params"]["offset"] == 0
     assert session.get.call_args_list[1].kwargs["params"]["offset"] == 2
-    assert session.get.call_args_list[0].kwargs["params"]["filters"] == "sitename,EQ,板橋"
+    assert (
+        session.get.call_args_list[0].kwargs["params"]["filters"]
+        == "sitename,EQ,板橋|monitordate,GE,2024-01-01|monitordate,LE,2024-01-31"
+    )
 
 
 def test_download_range_skips_existing_unless_forced(tmp_path: Path) -> None:

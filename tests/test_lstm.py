@@ -23,3 +23,12 @@ def test_save_and_load(tmp_path):
 
     assert loaded.get_config() == model.get_config()
     np.testing.assert_allclose(loaded.predict(x), model.predict(x), rtol=1e-5)
+
+
+def test_residual_adds_last_pm25():
+    model = LSTMModel(window=6, num_features=2, residual=True)
+    torch.nn.init.zeros_(model.fc.weight)
+    torch.nn.init.zeros_(model.fc.bias)
+    x = torch.randn(3, 6, 2)
+    # fc 輸出為 0 時，預測值就等於最後一小時的 PM2.5（第 0 欄）
+    assert torch.allclose(model(x), x[:, -1, :1].expand(3, 6))

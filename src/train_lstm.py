@@ -119,6 +119,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=10)
+    parser.add_argument("--no-residual", action="store_true", help="關閉殘差預測（#14 比較用）")
     parser.add_argument("--fake", action="store_true", help="用假資料測試流程")
     args = parser.parse_args()
 
@@ -135,6 +136,7 @@ def main() -> None:
         hidden=args.hidden,
         layers=args.layers,
         dropout=args.dropout,
+        residual=not args.no_residual,
     ).to(device)
     model, history = train(model, x_train, y_train, x_val, y_val, args, device)
 
@@ -154,7 +156,8 @@ def main() -> None:
     else:
         note = (
             f"seed={SEED};layers={args.layers};hidden={args.hidden};"
-            f"dropout={args.dropout};lr={args.lr};batch={args.batch_size};split=test"
+            f"dropout={args.dropout};residual={not args.no_residual};"
+            f"lr={args.lr};batch={args.batch_size};split=test"
         )
         metrics = evaluate_and_log(
             y_test, y_pred, model="lstm", window=args.window,

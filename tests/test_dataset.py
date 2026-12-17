@@ -143,15 +143,15 @@ def test_auto_pull_invoked_when_local_clean_csv_missing(
 ) -> None:
     called: list[str] = []
 
-    def fake_pull_data(local_dir: str = "data") -> str:
-        called.append(local_dir)
+    def fake_pull_data(local_dir: str = "data", *, force: bool = False) -> str:
+        called.append((local_dir, force))
         _write_clean_csv(Path(local_dir), num_hours=200)
         return local_dir
 
     monkeypatch.setattr("src.dataset.pull_data", fake_pull_data)
 
     X_tr, _, _, _, _, _ = load_dataset(window=6, data_dir=tmp_path, auto_pull=True)
-    assert called == [str(tmp_path)]
+    assert called == [(str(tmp_path), True)]
     assert X_tr.shape == (129, 6, 11)
 
 

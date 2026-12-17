@@ -117,7 +117,7 @@ def resolve_clean_csv(
         return found
 
     if auto_pull:
-        pull_data(local_dir=str(data_root))
+        pull_data(local_dir=str(data_root), force=True)
         found = _find()
         if found is not None:
             return found

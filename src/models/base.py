@@ -102,11 +102,15 @@ class BaseTorchModel(nn.Module, BaseForecaster):
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
+        original_device = self._infer_device()
         target_device = (
-            torch.device(device) if device is not None else self._infer_device()
+            torch.device(device) if device is not None else original_device
         )
+        moved_device = target_device != original_device
         was_training = self.training
         self.eval()
+        if moved_device:
+            self.to(target_device)
         outputs: list[np.ndarray] = []
         try:
             with torch.no_grad():
@@ -117,6 +121,8 @@ class BaseTorchModel(nn.Module, BaseForecaster):
                     preds = self(batch).detach().cpu().numpy()
                     outputs.append(preds)
         finally:
+            if moved_device:
+                self.to(original_device)
             if was_training:
                 self.train()
 

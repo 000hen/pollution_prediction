@@ -25,6 +25,26 @@ def test_pull_data_skips_download_when_local_files_exist(
     mock_dl.assert_not_called()
 
 
+def test_pull_data_downloads_when_only_raw_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    (data_dir / "raw").mkdir(parents=True)
+    (data_dir / "raw" / "AQX_P_15_2024_01.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+
+    monkeypatch.setattr(hub, "DATASET_REPO", "my-org/pm25-dataset")
+    mock_dl = MagicMock(return_value=str(data_dir))
+    monkeypatch.setattr(hub, "snapshot_download", mock_dl)
+
+    result = hub.pull_data(local_dir=str(data_dir))
+    assert result == str(data_dir)
+    mock_dl.assert_called_once_with(
+        repo_id="my-org/pm25-dataset",
+        repo_type="dataset",
+        local_dir=str(data_dir),
+    )
+
+
 def test_pull_data_downloads_when_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

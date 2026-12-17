@@ -45,14 +45,14 @@ def _has_local_files(directory: Path) -> bool:
     return any(p.is_file() and not p.name.startswith(".") for p in directory.rglob("*"))
 
 
-def pull_data(local_dir: str = "data") -> str:
+def pull_data(local_dir: str = "data", *, force: bool = False) -> str:
     """Download dataset files from HF Hub to ``local_dir``.
 
-    If ``local_dir`` already contains local files, returns the path without
-    re-downloading.
+    If ``<local_dir>/processed`` already contains local files and ``force`` is
+    False, returns ``local_dir`` without re-downloading.
     """
     target = Path(local_dir)
-    if _has_local_files(target):
+    if not force and _has_local_files(target / "processed"):
         return str(target)
 
     _validate_repo_id(DATASET_REPO)
@@ -128,6 +128,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_pull_data = sub.add_parser("pull-data", help="Download dataset from HF Hub")
     p_pull_data.add_argument("--local-dir", default="data", help="Local data directory")
+    p_pull_data.add_argument(
+        "--force", action="store_true", help="Re-sync missing/updated files from HF Hub"
+    )
 
     p_push_data = sub.add_parser("push-data", help="Upload dataset to HF Hub")
     p_push_data.add_argument("--local-dir", default="data", help="Local data directory")
@@ -152,7 +155,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "pull-data":
-        path = pull_data(local_dir=args.local_dir)
+        path = pull_data(local_dir=args.local_dir, force=args.force)
         print(path)
     elif args.command == "push-data":
         push_data(local_dir=args.local_dir, message=args.message)

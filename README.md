@@ -137,10 +137,15 @@ uv run pytest
    ```
    > 亦可使用 `uv run python -m src.hub pull-data` 直接從 Hugging Face 同步已下載與處理好的資料。
 
-2. **轉逐小時寬表與清洗（Issue #4、#5）**：
+2. **轉逐小時寬表、清洗與匯出 Parquet 切分（Issue #4、#5）**：
    ```bash
-   # 一次執行長表轉寬表（<站點>_hourly.csv）與清洗插值（<站點>_clean.csv）
-   uv run python -m src.preprocess all --site 板橋
+   # 針對 2023–2025 產出候選測站之 <站點>_hourly.csv、<站點>_clean.parquet 與 <站點>_clean.csv
+   uv run python -m src.preprocess all --site 板橋 --start-time "2023-01-01 00:00:00" --end-time "2025-12-31 23:00:00"
+   uv run python -m src.preprocess all --site 古亭 --start-time "2023-01-01 00:00:00" --end-time "2025-12-31 23:00:00"
+   uv run python -m src.preprocess all --site 忠明 --start-time "2023-01-01 00:00:00" --end-time "2025-12-31 23:00:00"
+
+   # 依各站時間順序切分 70/15/15 匯出 train.parquet / val.parquet / test.parquet（供 HF Dataset Viewer 與模型直接讀取）
+   uv run python -m src.preprocess export-splits --sites 板橋 古亭 忠明
    ```
    **清洗與缺值規則**：
    - 非數值標記（`#`、`*`、`x`、`-`、空白等）先轉為 `NaN` 並統計出現次數。

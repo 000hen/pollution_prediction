@@ -31,6 +31,8 @@ from src.download import DEFAULT_RAW_DIR, EXPECTED_RAW_ITEMS, RAW_MONITOR_VALUE_
 
 DEFAULT_PROCESSED_DIR = Path("data/processed")
 DEFAULT_MAX_GAP_HOURS = 3
+DEFAULT_SPLIT_RATIOS = (0.70, 0.15, 0.15)
+PARQUET_SPLIT_FILENAMES = ("train.parquet", "val.parquet", "test.parquet")
 
 HOURLY_RAW_COLUMNS = EXPECTED_RAW_ITEMS
 CLEAN_FEATURE_COLUMNS = (
@@ -68,6 +70,10 @@ def hourly_csv_path(site: str, processed_dir: str | Path = DEFAULT_PROCESSED_DIR
 
 def clean_csv_path(site: str, processed_dir: str | Path = DEFAULT_PROCESSED_DIR) -> Path:
     return Path(processed_dir) / f"{site}_clean.csv"
+
+
+def clean_parquet_path(site: str, processed_dir: str | Path = DEFAULT_PROCESSED_DIR) -> Path:
+    return Path(processed_dir) / f"{site}_clean.parquet"
 
 
 def _parse_numeric_and_count_markers(
@@ -144,6 +150,14 @@ def build_hourly_table(
         raise ValueError(f"Failed to parse {bad_count} monitordate values.")
 
     long_df["time"] = dates + pd.to_timedelta(hours, unit="h")
+    if start_time is not None:
+        long_df = long_df[long_df["time"] >= pd.Timestamp(start_time)]
+    if end_time is not None:
+        long_df = long_df[long_df["time"] <= pd.Timestamp(end_time)]
+    if long_df.empty:
+        raise ValueError(
+            f"No records remain for site {site!r} within [{start_time}, {end_time}]."
+        )
     long_df["value"], marker_counts = _parse_numeric_and_count_markers(long_df["raw_value"])
 
     dup_mask = long_df.duplicated(subset=["time", "itemengname"], keep=False)
@@ -289,8 +303,10 @@ def save_clean_table(
     processed_dir: str | Path = DEFAULT_PROCESSED_DIR,
     *,
     max_gap_hours: int = DEFAULT_MAX_GAP_HOURS,
+    write_csv: bool = True,
+    write_parquet: bool = True,
 ) -> tuple[Path, dict[str, Any]]:
-    """Read ``<site>_hourly.csv``, clean it, and write ``<site>_clean.csv``."""
+    """Read ``<site>_hourly.csv``, clean it, and write ``<site>_clean.parquet`` (and CSV)."""
     in_path = hourly_csv_path(site, processed_dir)
     if not in_path.exists():
         raise FileNotFoundError(
@@ -298,10 +314,79 @@ def save_clean_table(
         )
     hourly_df = pd.read_csv(in_path, parse_dates=["time"], index_col="time")
     clean_df, stats = clean_hourly_table(hourly_df, max_gap_hours=max_gap_hours)
-    out_path = clean_csv_path(site, processed_dir)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    clean_df.to_csv(out_path, index_label="time", date_format="%Y-%m-%d %H:%M:%S")
-    return out_path, stats
+
+    out_dir = Path(processed_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_out = clean_csv_path(site, out_dir)
+    parquet_out = clean_parquet_path(site, out_dir)
+
+    if write_csv:
+        clean_df.to_csv(csv_out, index_label="time", date_format="%Y-%m-%d %H:%M:%S")
+    if write_parquet:
+        pq_df = clean_df.astype(np.float32).reset_index()
+        pq_df.to_parquet(parquet_out, index=False)
+
+    return (parquet_out if write_parquet and not write_csv else csv_out), stats
+
+
+def export_parquet_splits(
+    sites: tuple[str, ...] | list[str] = ("板橋", "古亭", "忠明"),
+    processed_dir: str | Path = DEFAULT_PROCESSED_DIR,
+    *,
+    split_ratios: tuple[float, float, float] = DEFAULT_SPLIT_RATIOS,
+) -> dict[str, Path]:
+    """Export chronological 70/15/15 splits as ``train.parquet``, ``val.parquet``, ``test.parquet``.
+
+    Each station is split strictly chronologically on its own timeline before
+    combining, and includes a ``site`` column so Hugging Face Dataset Viewer and
+    ``src.dataset.load_dataset(site=...)`` can read any station directly.
+    """
+    train_r, val_r, test_r = split_ratios
+    if train_r <= 0 or val_r <= 0 or test_r <= 0 or not np.isclose(sum(split_ratios), 1.0):
+        raise ValueError(f"Split ratios must be positive and sum to 1.0, got {split_ratios}")
+
+    proc_dir = Path(processed_dir)
+    train_parts: list[pd.DataFrame] = []
+    val_parts: list[pd.DataFrame] = []
+    test_parts: list[pd.DataFrame] = []
+
+    for site in sites:
+        pq_path = clean_parquet_path(site, proc_dir)
+        csv_path = clean_csv_path(site, proc_dir)
+        if pq_path.is_file():
+            df = pd.read_parquet(pq_path)
+            df["time"] = pd.to_datetime(df["time"])
+        elif csv_path.is_file():
+            df = pd.read_csv(csv_path, parse_dates=["time"])
+        else:
+            raise FileNotFoundError(
+                f"Neither {pq_path} nor {csv_path} found for site {site!r}."
+            )
+
+        df = df.sort_values("time").reset_index(drop=True)
+        for col in CLEAN_FEATURE_COLUMNS:
+            df[col] = df[col].astype(np.float32)
+        df.insert(1, "site", str(site))
+
+        n = len(df)
+        train_end = int(n * train_r)
+        val_end = train_end + int(n * val_r)
+        train_parts.append(df.iloc[:train_end])
+        val_parts.append(df.iloc[train_end:val_end])
+        test_parts.append(df.iloc[val_end:])
+
+    proc_dir.mkdir(parents=True, exist_ok=True)
+    outputs: dict[str, Path] = {}
+    for split_name, parts in (
+        ("train", train_parts),
+        ("val", val_parts),
+        ("test", test_parts),
+    ):
+        out_path = proc_dir / f"{split_name}.parquet"
+        combined = pd.concat(parts, ignore_index=True)
+        combined.to_parquet(out_path, index=False)
+        outputs[split_name] = out_path
+    return outputs
 
 
 def format_hourly_report(stats: dict[str, Any]) -> str:
@@ -374,11 +459,37 @@ def _build_parser() -> argparse.ArgumentParser:
             default=DEFAULT_MAX_GAP_HOURS,
             help="Maximum consecutive missing hours to linearly interpolate",
         )
+
+    p_exp = sub.add_parser(
+        "export-splits",
+        help="Export train.parquet, val.parquet, test.parquet from cleaned station files",
+    )
+    p_exp.add_argument(
+        "--sites",
+        nargs="+",
+        default=["板橋", "古亭", "忠明"],
+        help="Station names to include in Parquet splits",
+    )
+    p_exp.add_argument(
+        "--processed-dir",
+        default=str(DEFAULT_PROCESSED_DIR),
+        help="Processed directory containing <site>_clean.parquet/.csv",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.command == "export-splits":
+        paths = export_parquet_splits(
+            sites=args.sites,
+            processed_dir=args.processed_dir,
+        )
+        for split_name, path in paths.items():
+            df_split = pd.read_parquet(path)
+            print(f"Saved {split_name}: {path} ({len(df_split)} rows)")
+        return 0
+
     if args.command in ("hourly", "all"):
         out_path, stats = save_hourly_table(
             raw_dir=args.raw_dir,

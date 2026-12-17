@@ -31,9 +31,16 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 from src.hub import pull_data
-from src.preprocess import CLEAN_FEATURE_COLUMNS, DEFAULT_PROCESSED_DIR, clean_csv_path
+from src.preprocess import (
+    CLEAN_FEATURE_COLUMNS,
+    DEFAULT_PROCESSED_DIR,
+    PARQUET_SPLIT_FILENAMES,
+    clean_csv_path,
+    clean_parquet_path,
+)
 
 TARGET_COLUMN = "PM2.5"
+DEFAULT_SITE = "板橋"
 NUM_HORIZONS = 6
 DEFAULT_WINDOW = 24
 DEFAULT_SPLIT_RATIOS = (0.70, 0.15, 0.15)
@@ -87,29 +94,85 @@ def resolve_feature_columns(
     return selected
 
 
+def _has_parquet_splits(processed_dir: Path) -> bool:
+    return all((processed_dir / name).is_file() for name in PARQUET_SPLIT_FILENAMES)
+
+
+def _read_parquet_split(path: Path, site: str | None) -> pd.DataFrame:
+    df = pd.read_parquet(path)
+    if "site" in df.columns:
+        available = sorted(df["site"].dropna().astype(str).unique().tolist())
+        if site is not None:
+            target_site = site
+        elif DEFAULT_SITE in available:
+            target_site = DEFAULT_SITE
+        elif len(available) == 1:
+            target_site = available[0]
+        else:
+            raise ValueError(
+                f"Multiple sites found in {path}: {available}. Please specify 'site' explicitly."
+            )
+        df = df[df["site"].astype(str) == target_site]
+        if df.empty:
+            raise ValueError(
+                f"Site {target_site!r} not found in {path}. Available sites: {available}."
+            )
+    if "time" in df.columns:
+        df["time"] = pd.to_datetime(df["time"])
+        df = df.sort_values("time").set_index("time")
+    else:
+        df = df.sort_index()
+    missing_cols = [c for c in CLEAN_FEATURE_COLUMNS if c not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Parquet split {path} is missing columns: {missing_cols}")
+    return df.loc[:, list(CLEAN_FEATURE_COLUMNS)]
+
+
+def _read_clean_table(path: Path) -> pd.DataFrame:
+    if path.suffix.lower() == ".parquet":
+        df = pd.read_parquet(path)
+        if "time" in df.columns:
+            df["time"] = pd.to_datetime(df["time"])
+            df = df.set_index("time")
+    else:
+        df = pd.read_csv(path, parse_dates=["time"], index_col="time")
+    missing_cols = [c for c in CLEAN_FEATURE_COLUMNS if c not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Clean dataset {path} is missing columns: {missing_cols}")
+    return df.sort_index().loc[:, list(CLEAN_FEATURE_COLUMNS)]
+
+
 def resolve_clean_csv(
     site: str | None = None,
     data_dir: str | Path = "data",
     *,
     auto_pull: bool = True,
 ) -> Path:
-    """Locate ``data/processed/<site>_clean.csv``, auto-pulling from HF if missing."""
+    """Locate ``<site>_clean.parquet`` or ``<site>_clean.csv``, auto-pulling from HF if missing."""
     data_root = Path(data_dir)
     processed_dir = data_root / "processed"
 
     def _find() -> Path | None:
         if site is not None:
-            candidate = clean_csv_path(site, processed_dir)
-            return candidate if candidate.is_file() else None
-        candidates = sorted(processed_dir.glob("*_clean.csv"))
-        if len(candidates) == 1:
-            return candidates[0]
-        if len(candidates) > 1:
-            names = [p.name for p in candidates]
-            raise ValueError(
-                f"Multiple *_clean.csv files found in {processed_dir}: {names}. "
-                "Please specify 'site' explicitly."
-            )
+            pq = clean_parquet_path(site, processed_dir)
+            if pq.is_file():
+                return pq
+            csv_p = clean_csv_path(site, processed_dir)
+            return csv_p if csv_p.is_file() else None
+
+        for pattern in ("*_clean.parquet", "*_clean.csv"):
+            candidates = sorted(processed_dir.glob(pattern))
+            if len(candidates) == 1:
+                return candidates[0]
+            if len(candidates) > 1:
+                default_file = processed_dir / f"{DEFAULT_SITE}{pattern[1:]}"
+                if default_file.is_file():
+                    return default_file
+                names = [p.name for p in candidates]
+                raise ValueError(
+                    f"Multiple {pattern} files found in {processed_dir}: {names}. "
+                    "Please specify 'site' explicitly."
+                )
         return None
 
     found = _find()
@@ -123,9 +186,9 @@ def resolve_clean_csv(
             return found
 
     expected = (
-        str(clean_csv_path(site, processed_dir))
+        str(clean_parquet_path(site, processed_dir))
         if site is not None
-        else str(processed_dir / "*_clean.csv")
+        else str(processed_dir / "*_clean.parquet")
     )
     raise FileNotFoundError(
         f"Clean dataset not found at {expected}. "
@@ -284,16 +347,26 @@ def load_dataset(
         ``[N, window, F]`` (``float32``) and ``y`` shape ``[N, horizon]`` (``float32``).
     """
     selected_cols = resolve_feature_columns(features=features, drop_features=drop_features)
-    csv_path = resolve_clean_csv(site=site, data_dir=data_dir, auto_pull=auto_pull)
+    data_root = Path(data_dir)
+    processed_dir = data_root / "processed"
 
-    df = pd.read_csv(csv_path, parse_dates=["time"], index_col="time")
-    missing_cols = [c for c in CLEAN_FEATURE_COLUMNS if c not in df.columns]
-    if missing_cols:
-        raise ValueError(f"Clean CSV {csv_path} is missing columns: {missing_cols}")
-    df = df.sort_index()
-    df = df.loc[:, list(CLEAN_FEATURE_COLUMNS)]
+    use_prebuilt_splits = split_ratios == DEFAULT_SPLIT_RATIOS
+    if use_prebuilt_splits and not _has_parquet_splits(processed_dir):
+        # If neither Parquet splits nor local clean files exist, pull from HF once.
+        has_any_clean = any(processed_dir.glob("*_clean.parquet")) or any(
+            processed_dir.glob("*_clean.csv")
+        )
+        if not has_any_clean and auto_pull:
+            pull_data(local_dir=str(data_root), force=True)
 
-    train_raw, val_raw, test_raw = chronological_split(df, ratios=split_ratios)
+    if use_prebuilt_splits and _has_parquet_splits(processed_dir):
+        train_raw = _read_parquet_split(processed_dir / "train.parquet", site=site)
+        val_raw = _read_parquet_split(processed_dir / "val.parquet", site=site)
+        test_raw = _read_parquet_split(processed_dir / "test.parquet", site=site)
+    else:
+        clean_path = resolve_clean_csv(site=site, data_dir=data_root, auto_pull=auto_pull)
+        df = _read_clean_table(clean_path)
+        train_raw, val_raw, test_raw = chronological_split(df, ratios=split_ratios)
 
     if scale:
         scaler = fit_scaler(train_raw)

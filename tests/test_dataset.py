@@ -160,3 +160,31 @@ def test_summarize_windows(tmp_path: Path) -> None:
     summary = summarize_windows(windows=(6, 12, 24), data_dir=tmp_path, auto_pull=False)
     assert set(summary.keys()) == {6, 12, 24}
     assert summary[6]["train"] > summary[12]["train"] > summary[24]["train"]
+
+
+def test_load_dataset_reads_parquet_splits_and_filters_site(tmp_path: Path) -> None:
+    from src.preprocess import export_parquet_splits
+
+    _write_clean_csv(tmp_path, num_hours=200, site="板橋")
+    _write_clean_csv(tmp_path, num_hours=200, site="古亭")
+    paths = export_parquet_splits(
+        sites=("板橋", "古亭"),
+        processed_dir=tmp_path / "processed",
+    )
+    assert all(p.is_file() for p in paths.values())
+
+    # Remove CSVs to guarantee load_dataset reads from Parquet splits.
+    for csv_file in (tmp_path / "processed").glob("*_clean.csv"):
+        csv_file.unlink()
+
+    X_tr, y_tr, X_va, y_va, X_te, y_te = load_dataset(
+        window=6,
+        features="all",
+        site="古亭",
+        data_dir=tmp_path,
+        auto_pull=False,
+    )
+    assert X_tr.shape == (129, 6, 11)
+    assert X_va.shape == (19, 6, 11)
+    assert X_te.shape == (19, 6, 11)
+    assert y_tr.dtype == np.float32

@@ -30,8 +30,9 @@ def _write_synthetic_raw_csv(path: Path) -> None:
         *[f"monitorvalue{h:02d}" for h in range(24)],
     ]
     rows: list[dict[str, str]] = []
-    # Write day 1 and day 3 (leaving day 2 missing to verify hourly reindexing).
-    for date_str in ("2024-01-01", "2024-01-03"):
+    # Write day 1 (YYYY-MM-DD) and day 3 (YYYY-MM-DD HH:MM:SS, as seen in older MOENV rows)
+    # leaving day 2 missing to verify mixed date parsing and hourly reindexing.
+    for date_str in ("2024-01-01", "2024-01-03 00:00:00"):
         for item in HOURLY_RAW_COLUMNS:
             row = {
                 "siteid": "6",

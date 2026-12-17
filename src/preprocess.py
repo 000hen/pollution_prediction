@@ -134,7 +134,11 @@ def build_hourly_table(
     )
 
     hours = long_df["hour_col"].str.slice(-2).astype(int)
-    dates = pd.to_datetime(long_df["monitordate"].astype(str).str.strip(), errors="coerce")
+    dates = pd.to_datetime(
+        long_df["monitordate"].astype(str).str.strip(),
+        format="mixed",
+        errors="coerce",
+    ).dt.normalize()
     if dates.isna().any():
         bad_count = int(dates.isna().sum())
         raise ValueError(f"Failed to parse {bad_count} monitordate values.")

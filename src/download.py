@@ -222,17 +222,22 @@ def fetch_month_rows(
                     break
 
                 # Guard against API returning out-of-range dates if filters ever change.
+                # Normalize timestamps like "2022-03-31 00:00:00" to "YYYY-MM-DD" via [:10].
                 in_range = [
                     r
                     for r in page_rows
-                    if start_date <= r.get("monitordate", "") <= end_date
+                    if start_date <= r.get("monitordate", "")[:10] <= end_date
                 ]
                 all_rows.extend(in_range)
 
                 if len(page_rows) < limit:
                     break
                 # Stop early if server returned descending dates already older than start_date.
-                page_dates = [r.get("monitordate", "") for r in page_rows if r.get("monitordate")]
+                page_dates = [
+                    r.get("monitordate", "")[:10]
+                    for r in page_rows
+                    if r.get("monitordate")
+                ]
                 if page_dates and max(page_dates) < start_date:
                     break
                 offset += limit
@@ -393,7 +398,7 @@ def inspect_raw_dir(
     combined["itemengname"] = combined["itemengname"].astype(str).str.strip()
     combined["sitename"] = combined["sitename"].astype(str).str.strip()
     if "monitordate" in combined.columns:
-        combined["monitordate"] = combined["monitordate"].astype(str).str.strip()
+        combined["monitordate"] = combined["monitordate"].astype(str).str.strip().str.slice(0, 10)
         if start_date is not None:
             combined = combined[combined["monitordate"] >= start_date]
         if end_date is not None:

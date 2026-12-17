@@ -1,0 +1,99 @@
+# AGENTS.md
+
+本檔案定義此專案（`pollution_prediction`）的開發規範、實驗約定與課程 AI 使用規則。所有協助本專案的 AI Agent 與貢獻者都必須遵守。
+
+---
+
+## 1. 課程規則與 AI 使用政策（Issue #22）
+
+本專案為「深度學習導論 2026 秋」期末專題（占學期總成績 20%）。原文以課程網站為準：
+- 專題規則：<https://ndhuccc.github.io/idl-2026-fall/projects/>
+- 生成式 AI 政策與 commit 格式：<https://ndhuccc.github.io/idl-2026-fall/syllabus/>
+
+### Commit 與 AI 揭露規範（強制）
+1. **每次有 AI 協助的 commit，commit message 必須包含以下四個欄位**：
+   ```text
+   <type>: <簡短描述>
+
+   AI-Tool: <使用的 AI 工具與模型名稱>
+   AI-Prompt: "<簡述給 AI 的提示內容>"
+   AI-Reason: <為什麼使用 AI>
+   Human-Judgment: <人類自己檢查、推導、測試或修改的判斷>
+   ```
+2. **推送與提交前必須經由使用者確認**：AI Agent 可以代寫程式與擬定 commit message，但在執行 `git commit` 或 `git push` 前，**必須先將完整 commit message 給使用者確認**（特別是 `Human-Judgment` 須反映真實的人類檢核）。
+3. **小量、多次提交**：禁止在截止前一次塞入大量變更；每位組員皆須有可追溯的 commit，且必須能口頭說明自己提交的每個 commit。
+4. **來源標註**：引用他人程式碼、預訓練模型或 AI 輔助時，須標明來源與用途。
+
+### 繳交項目與報告規範
+- **無現場發表**（第 17 週 12/31 僅考期末考）；確切截止日依課程公告更新於 Issue #22。
+- **影片**：8–12 分鐘，上傳 YouTube 設為「不公開」，架構為「動機 → 方法 → 結果／Demo → 結論」，連結繳交至 e 學苑。
+- **書面報告**：置於本 repo 根目錄 `report.md`，建議架構：
+  1. 問題定義與動機
+  2. 相關研究
+  3. 方法（須含數學符號，例如損失函數與正則化項）
+  4. 實驗設計與結果
+  5. 討論與限制
+  6. 每位成員的貢獻
+  7. **AI 使用聲明與引用**（強制，置於報告結尾）
+- **Repo 公開狀態**：截止繳交時本 repo 必須為 **Public**（截止後仍為 Private 視同未繳交，不接受補交）；與個人作業 repo（維持 Private）分開管理。
+
+---
+
+## 2. 實驗約定（Issue #1）
+
+所有模型（Baseline、MLP、LSTM、GRU）與分析皆須嚴格遵守以下約定，以確保結果可公平比較：
+
+- **資料來源**：環境部「空氣品質監測小時值」（AQX_P_15）。
+- **站點與期間**：選用 1 個污染物與氣象測項皆齊全的代表性一般測站（候選：板橋 / 古亭 / 忠明，於 Issue #3 依資料完整度拍板），期間至少完整 3 年（如 `2022-01-01` ~ `2024-12-31`）。
+- **輸入特徵（前處理後共 11 欄）**：
+  - 污染物（6）：`PM2.5`, `PM10`, `O3`, `NO2`, `CO`, `SO2`
+  - 氣象（5）：`AMB_TEMP`, `RH`, `WIND_SPEED`, `WIND_SIN`, `WIND_COS`（由角度 `WIND_DIREC` 轉換而來）
+- **預測目標**：未來 1–6 小時 `PM2.5`（直接多步輸出，形狀 `[N, 6]`，單位 `μg/m³`）。
+- **滑動視窗**：預設 `W = 24`；Issue #8 比較 `W = 6 / 12 / 24`。含長缺口（> 3 小時）之視窗直接跳過。
+- **時間切分**：嚴格依時間順序切分為 **Train 70% / Val 15% / Test 15%**。**禁止隨機打散**，且須先切分時間序列再建滑動視窗，視窗不可跨越切分點。
+- **正規化**：使用 `StandardScaler`，**只在 `train` 上 `fit`**，再 `transform` 到 `val / test`。計算指標前必須先反正規化回原始單位 `μg/m³`。
+- **評估與紀錄**：
+  - 一律透過 `src/evaluate.py` 計算每個 horizon（1–6h）及 6 個平均（`avg`）的 **MAE、RMSE、R²**。
+  - 一律寫入 `results/results.csv`，欄位為 `model,window,features,horizon,mae,rmse,r2,note`（每次評估寫入 7 列：`1..6` + `avg`）。
+  - 調參只看 `val` 集，選定最佳超參數後才在 `test` 集跑最終評估。
+- **隨機種子**：預設固定 **`42`**（Issue #18 消融實驗需 3 個種子時使用 **`42, 43, 44`**）。
+
+---
+
+## 3. Hugging Face 資料與模型同步規範（Issue #23）
+
+- **存放分工**：
+  - GitHub repo 只放程式碼、小型結果（`results/results.csv`、`results/figures/`）與報告。
+  - 資料集（`data/`）與模型權重（`models/`）統一存於 Hugging Face（`data/` 與 `models/` 皆已加入 `.gitignore`，**嚴禁將資料檔、模型權重或 `HF_TOKEN` commit 進 git**）。
+  - Dataset repo（`<org>/pm25-dataset`）：`raw/`、`processed/`（`<站點>_hourly.csv`、`<站點>_clean.csv`、`scaler.pkl`）。
+  - Model repo（`<org>/pm25-models`）：`mlp/`、`lstm/`、`gru/`（最佳權重與 `config.json`）。
+  - 兩個 HF repo 先設為 **Private**，繳交時與 GitHub repo 一同改為 **Public**。
+- **單一存取入口**：所有 HF 上傳／下載操作**一律透過 `src/hub.py`**，其他程式不可直接呼叫 `huggingface_hub`。
+- **認證方式**：使用 `hf auth login` 或環境變數 `HF_TOKEN`，程式碼內不可硬寫或自行處理 token。
+
+---
+
+## 4. 專案目錄結構與開發指令
+
+```text
+data/             # 資料集（由 HF 同步，不進 git）
+  raw/            # 原始月檔
+  processed/      # 逐小時寬表、乾淨資料與 scaler.pkl
+models/           # 各模型最佳權重與 config.json（由 HF 同步，不進 git）
+  mlp/
+  lstm/
+  gru/
+src/
+  evaluate.py     # 共用評估與結果紀錄（Issue #2）
+  hub.py          # Hugging Face 資料與模型同步（Issue #23）
+  models/         # baseline.py, mlp.py, lstm.py, gru.py
+results/
+  results.csv     # 實驗結果總表
+  figures/        # EDA 與比較圖表
+  checkpoints/    # 訓練中暫存權重（不進 git）
+tests/            # 單元測試
+```
+
+- Python 版本：`3.12`（見 `.python-version`），套件管理使用 `uv`。
+- 執行測試：`uv run pytest`
+- HF 同步：`uv run python -m src.hub pull-data` / `uv run python -m src.hub pull-model lstm`

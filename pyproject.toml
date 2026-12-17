@@ -7,6 +7,10 @@ requires-python = ">=3.12"
 dependencies = [
   "huggingface-hub>=2.8.0",
   "numpy>=2.2.6",
+  "pandas>=3.1.2",
+  "pyarrow>=26.0.1",
+  "requests>=2.34.2",
+  "scikit-learn>=1.10.0",
   "torch>=2.6.0",
 ]
 
@@ -30,3 +34,6 @@ torchaudio = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -53,6 +53,9 @@ pollution_prediction/
 │   ├── lstm/
 │   └── gru/
 ├── src/
+│   ├── download.py          # 下載與檢查 AQX_P_15 原始月檔（Issue #3）
+│   ├── preprocess.py        # 逐小時寬表與異常／缺值清洗（Issue #4、#5）
+│   ├── dataset.py           # 滑動視窗、時間切分與正規化載入器（Issue #6）
 │   ├── evaluate.py          # 共用評估與結果紀錄（Issue #2）
 │   ├── hub.py               # Hugging Face 資料與模型同步（Issue #23）
 │   └── models/              # 各模型程式（baseline / mlp / lstm / gru）
@@ -117,3 +120,49 @@ uv sync
 # 執行單元測試
 uv run pytest
 ```
+
+### 資料管線（Issue #3 – #6）
+
+1. **下載原始月檔（Issue #3）**：
+   先於[環境部環境資料開放平臺](https://data.moenv.gov.tw/)註冊取得 `api_key`，設定環境變數 `MOENV_API_KEY`（**切勿 commit 進 git**）：
+   ```bash
+   # PowerShell
+   $env:MOENV_API_KEY = "<your-api-key>"
+
+   # 下載候選測站（板橋 / 古亭 / 忠明）2022-01 ~ 2024-12 歷史月檔至 data/raw/
+   uv run python -m src.download download --start 2022-01 --end 2024-12
+
+   # 檢查測項（itemengname）與候選站點資料完整度
+   uv run python -m src.download inspect
+   ```
+   > 亦可使用 `uv run python -m src.hub pull-data` 直接從 Hugging Face 同步已下載與處理好的資料。
+
+2. **轉逐小時寬表與清洗（Issue #4、#5）**：
+   ```bash
+   # 一次執行長表轉寬表（<站點>_hourly.csv）與清洗插值（<站點>_clean.csv）
+   uv run python -m src.preprocess all --site 板橋
+   ```
+   **清洗與缺值規則**：
+   - 非數值標記（`#`、`*`、`x`、`-`、空白等）先轉為 `NaN` 並統計出現次數。
+   - 異常值合理範圍（超出即視為 `NaN`）：
+     - `PM2.5` `[0, 1000]`、`PM10` `[0, 2000]`、`O3` `[0, 500]`、`NO2` `[0, 500]`、`CO` `[0, 50]`、`SO2` `[0, 500]`
+     - `AMB_TEMP` `[-10, 50]`、`RH` `[0, 100]`、`WIND_SPEED` `[0, 60]`、`WIND_DIREC` `[0, 360]`
+   - 風向 `WIND_DIREC`（0°–360°）先轉換為 `WIND_SIN`、`WIND_COS` 再進行插值，避免跨越 0°/360° 造成角度失真。
+   - **短缺口**（連續缺失 ≤ 3 小時且兩端有值）採線性插值填補；**長缺口**（> 3 小時）保留 `NaN`，於建窗時跳過。
+
+3. **載入訓練樣本（Issue #6）**：
+   ```python
+   from src.dataset import load_dataset, inverse_transform_pm25
+
+   # 若本機無資料會自動呼叫 src.hub.pull_data()
+   X_train, y_train, X_val, y_val, X_test, y_test = load_dataset(
+       window=24,       # 可選 6 / 12 / 24
+       features="all",  # 或 "pm25_only", "no_wind", "no_rh", "no_temp", "no_other_pollutants"
+   )
+   # 模型預測後反正規化回 μg/m³ 再交給 src/evaluate.py
+   y_pred_ugm3 = inverse_transform_pm25(y_pred_scaled)
+   ```
+   檢視不同視窗長度的樣本數並產生 `data/processed/scaler.pkl`：
+   ```bash
+   uv run python -m src.dataset summary
+   ```

@@ -38,6 +38,9 @@
   - `features` 命名：`all`、`pm25_only`、`no_wind`、`no_rh`、`no_temp`、`no_other_pollutants`。
   - `note` 欄位：記錄超參數、種子與切分（請使用分號 `;` 分隔，例如 `seed=42;layers=2;hidden=64;split=test`）。
 - **調參原則**：超參數調整一律只看 `val` 集選最佳，選定後才在 `test` 集執行最終評估。
+- **統一模型介面（[`src/models/base.py`](src/models/base.py)）**：
+  - 所有模型輸入 `X` 統一為 `[N, W, F]`（`float32`）、輸出 `y_pred` 統一為 `[N, 6]`（`float32`）；MLP 於 `forward()` 內自行攤平。
+  - Baseline 繼承 `BaseForecaster`；MLP、LSTM、GRU 繼承 `BaseTorchModel`，統一透過 `save()` / `load()` 讀寫 `models/<name>/weights.pt` 與 `config.json`，並以 `count_parameters()` 統計參數量。
 
 ### 4. 資料夾結構
 ```text

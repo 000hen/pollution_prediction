@@ -101,6 +101,57 @@ def test_push_model_uploads_subdir(
     )
 
 
+def test_pull_data_deparquets_downloaded_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pandas as pd
+
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(hub, "DATASET_REPO", "my-org/pm25-dataset")
+
+    def fake_dl(**kwargs: object) -> str:
+        proc = Path(str(kwargs["local_dir"])) / "processed"
+        proc.mkdir(parents=True, exist_ok=True)
+        df = pd.DataFrame(
+            {"time": pd.to_datetime(["2024-01-01 00:00:00"]), "PM2.5": [12.5]}
+        )
+        df.to_parquet(proc / "板橋_clean.parquet", index=False)
+        return str(data_dir)
+
+    monkeypatch.setattr(hub, "snapshot_download", fake_dl)
+
+    hub.pull_data(local_dir=str(data_dir))
+    csv_out = data_dir / "processed" / "板橋_clean.csv"
+    assert csv_out.is_file()
+    loaded = pd.read_csv(csv_out)
+    assert loaded["PM2.5"].iloc[0] == pytest.approx(12.5)
+
+
+def test_push_data_converts_csv_and_uploads_parquet_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    proc = data_dir / "processed"
+    proc.mkdir(parents=True)
+    (proc / "板橋_clean.csv").write_text(
+        "time,PM2.5\n2024-01-01 00:00:00,15.0\n", encoding="utf-8"
+    )
+
+    monkeypatch.setattr(hub, "DATASET_REPO", "my-org/pm25-dataset")
+    mock_up = MagicMock()
+    monkeypatch.setattr(hub, "upload_folder", mock_up)
+
+    hub.push_data(local_dir=str(data_dir), message="parquet only")
+    assert (proc / "板橋_clean.parquet").is_file()
+    mock_up.assert_called_once_with(
+        folder_path=str(data_dir),
+        repo_id="my-org/pm25-dataset",
+        repo_type="dataset",
+        commit_message="parquet only",
+        allow_patterns=hub.DEFAULT_PUSH_ALLOW_PATTERNS,
+    )
+
+
 def test_rejects_invalid_model_name_and_placeholder_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

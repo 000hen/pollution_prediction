@@ -57,6 +57,10 @@
   - 一律寫入 `results/results.csv`，欄位為 `model,window,features,horizon,mae,rmse,r2,note`（每次評估寫入 7 列：`1..6` + `avg`）。
   - 調參只看 `val` 集，選定最佳超參數後才在 `test` 集跑最終評估。
 - **隨機種子**：預設固定 **`42`**（Issue #18 消融實驗需 3 個種子時使用 **`42, 43, 44`**）。
+- **模型 I/O 與共用基底介面（`src/models/base.py`）**：
+  - 所有模型輸入 `X` 形狀統一為 `[N, W, F]`（`float32`）、輸出 `y_pred` 形狀統一為 `[N, 6]`（`float32`）；MLP 須於 `forward()` 內自行 flatten。
+  - Baseline 繼承 `BaseForecaster`（實作 `predict(x)`）；MLP / LSTM / GRU 繼承 `BaseTorchModel`（實作 `forward(x)` 與 `get_config()`，共用 `predict()`、`count_parameters()`、`save()`、`load()`）。
+  - 權重與設定統一存為 `models/<name>/weights.pt` 與 `models/<name>/config.json`（對齊 HF 存放格式）。
 
 ---
 
@@ -86,7 +90,7 @@ models/           # 各模型最佳權重與 config.json（由 HF 同步，不�
 src/
   evaluate.py     # 共用評估與結果紀錄（Issue #2）
   hub.py          # Hugging Face 資料與模型同步（Issue #23）
-  models/         # baseline.py, mlp.py, lstm.py, gru.py
+  models/         # base.py, baseline.py, mlp.py, lstm.py, gru.py
 results/
   results.csv     # 實驗結果總表
   figures/        # EDA 與比較圖表

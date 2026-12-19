@@ -61,6 +61,8 @@ def test_train_on_dataset_logs_selected_split(tmp_path, monkeypatch, split):
     # 均勻分布 1–30 的誤差約數個 μg/m³；若沒反正規化，RMSE 會在 1 附近
     assert float(rows[-1]["rmse"]) > 4
     assert (tmp_path / "models" / "lstm").exists() == (split == "test")
+    figure = "results/figures/lstm_loss.png" if split == "test" else "results/checkpoints/lstm/loss.png"
+    assert (tmp_path / figure).stat().st_size > 0
 
 
 def test_training_batches_keep_time_order():

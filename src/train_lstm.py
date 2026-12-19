@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch import nn
@@ -19,6 +21,8 @@ from torch.utils.data import DataLoader, TensorDataset
 from src.dataset import inverse_transform_pm25, load_dataset
 from src.evaluate import evaluate, evaluate_and_log, format_metrics
 from src.models.lstm import LSTMModel
+
+matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
 
 SEED = 42
 
@@ -89,14 +93,6 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
 
 
 def plot_loss(history, path: Path) -> None:
-    try:
-        import matplotlib  # 不是專案必要依賴，沒裝就跳過畫圖
-
-        matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("matplotlib 未安裝，略過 loss 曲線（可用 uv pip install matplotlib 安裝）")
-        return
     path.parent.mkdir(parents=True, exist_ok=True)
     plt.figure(figsize=(6, 4))
     plt.plot(history["train"], label="train")

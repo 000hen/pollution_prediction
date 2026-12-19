@@ -90,7 +90,10 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
 
 def plot_loss(history, path: Path) -> None:
     try:
-        import matplotlib.pyplot as plt  # 不是專案必要依賴，沒裝就跳過畫圖
+        import matplotlib  # 不是專案必要依賴，沒裝就跳過畫圖
+
+        matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
+        import matplotlib.pyplot as plt
     except ImportError:
         print("matplotlib 未安裝，略過 loss 曲線（可用 uv pip install matplotlib 安裝）")
         return

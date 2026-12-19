@@ -35,3 +35,24 @@ def test_comparison_uses_test_rows_and_picks_baseline_on_val(tmp_path: Path) -> 
 
     compare_lstm.plot_rmse(df, tmp_path / "plot.png")
     assert (tmp_path / "plot.png").stat().st_size > 0
+
+
+def test_val_seed_table_only_uses_final_config(tmp_path: Path) -> None:
+    path = tmp_path / "results.csv"
+    final = "hidden=8;residual=True;lr=0.001"
+    for seed, value in ((42, 0.2), (43, 0.4)):
+        _log(path, "lstm", value, f"seed={seed};{final};split=val")
+        _log(path, "mlp", value, f"seed={seed};{final};split=val")
+    _log(path, "mlp", 0.2, f"seed=42;{final};split=val")  # 同一種子重複記錄只算一次
+    _log(path, "lstm", 0.6, "seed=42;hidden=8;residual=False;lr=0.001;split=val")
+    _log(path, "lstm", 0.9, "seed=42;hidden=16;residual=True;lr=0.001;split=val")  # 其他設定
+    _log(path, "lstm", 0.9, f"seed=42;{final};split=test")
+    _log(path, "mlp", 0.9, f"seed=42;{final};split=test")
+
+    table = compare_lstm.val_seed_table(compare_lstm.load_results(path))
+
+    assert table.loc["LSTM", "n"] == 2
+    assert round(table.loc["LSTM", "mean"], 6) == 0.3
+    assert table.loc["LSTM（關閉殘差）", "mean"] == 0.6
+    assert table.loc["MLP", "n"] == 2
+    assert round(table.loc["MLP", "mean"], 6) == 0.3

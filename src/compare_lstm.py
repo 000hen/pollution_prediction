@@ -33,6 +33,30 @@ def best_baseline(df: pd.DataFrame) -> str:
     return rows.loc[rows["rmse"].idxmin(), "label"]
 
 
+def val_seed_table(df: pd.DataFrame) -> pd.DataFrame:
+    """val 集：最終設定（與 test 那筆相同）跨種子的平均 RMSE，另列 LSTM 關閉殘差的結果。"""
+    # 去掉 seed 與 split 後就是設定本身；residual 另外處理
+    df = df.assign(
+        config=df["note"].str.replace(r"^seed=\d+;|;?split=\w+$", "", regex=True),
+        seed=df["note"].str.extract(r"^seed=(\d+)")[0],
+    )
+    avg = df[df["horizon"] == "avg"]
+    rows = {}
+    for label in ("LSTM", "MLP"):
+        runs = avg[avg["label"] == label]
+        config = runs.loc[runs["split"] == "test", "config"].iloc[0]
+        variants = {label: config}
+        if label == "LSTM":
+            variants["LSTM（關閉殘差）"] = config.replace("residual=True", "residual=False")
+        for name, wanted in variants.items():
+            val = runs[(runs["split"] == "val") & (runs["config"] == wanted)]
+            val = val.drop_duplicates("seed")  # MLP 分階段調參時，種子 42 可能記錄兩次
+            if not val.empty:
+                rows[name] = {"n": len(val), "mean": val["rmse"].mean(),
+                              "min": val["rmse"].min(), "max": val["rmse"].max()}
+    return pd.DataFrame.from_dict(rows, orient="index", columns=["n", "mean", "min", "max"])
+
+
 def to_markdown(df: pd.DataFrame) -> str:
     rmse = test_table(df, "rmse")
     change = (rmse.loc["LSTM"] / rmse.loc["MLP"] - 1) * 100
@@ -44,6 +68,15 @@ def to_markdown(df: pd.DataFrame) -> str:
         "| 1h | 2h | 3h | 4h | 5h | 6h | 平均 |",
         "|---" * 7 + "|",
         "| " + " | ".join(f"{v:+.1f}%" for v in change) + " |",
+        "",
+        "## val 集跨種子的平均 RMSE（μg/m³）",
+        "",
+        "| 方法 | 種子數 | 平均 | 最小 | 最大 |",
+        "|---" * 5 + "|",
+        *(
+            f"| {name} | {row['n']:.0f} | {row['mean']:.3f} | {row['min']:.3f} | {row['max']:.3f} |"
+            for name, row in val_seed_table(df).iterrows()
+        ),
         "",
     ])
 

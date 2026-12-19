@@ -118,12 +118,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--no-residual", action="store_true", help="關閉殘差預測（#14 比較用）")
+    parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--split", choices=("val", "test"), default="test", help="評估用的資料")
     parser.add_argument("--fake", action="store_true", help="用假資料測試流程")
     args = parser.parse_args(argv)
 
-    torch.manual_seed(SEED)
-    np.random.seed(SEED)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     (x_train, y_train, x_val, y_val, x_test, y_test), to_ugm3 = load_data(
@@ -143,7 +144,7 @@ def main(argv: list[str] | None = None) -> None:
     final = args.split == "test" and not args.fake
     out_dir = Path("models/lstm") if final else Path("results/checkpoints/lstm")
     fig_path = Path("results/figures/lstm_loss.png") if final else out_dir / "loss.png"
-    model.save(out_dir, metadata={"lr": args.lr, "batch_size": args.batch_size, "seed": SEED})
+    model.save(out_dir, metadata={"lr": args.lr, "batch_size": args.batch_size, "seed": args.seed})
     plot_loss(history, fig_path)
 
     # 反正規化回 μg/m³ 再算指標（AGENTS.md 實驗約定）
@@ -153,7 +154,7 @@ def main(argv: list[str] | None = None) -> None:
         metrics = evaluate(y_true, y_pred)
     else:
         note = (
-            f"seed={SEED};layers={args.layers};hidden={args.hidden};"
+            f"seed={args.seed};layers={args.layers};hidden={args.hidden};"
             f"dropout={args.dropout};residual={not args.no_residual};"
             f"lr={args.lr};batch={args.batch_size};split={args.split}"
         )

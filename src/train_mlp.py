@@ -11,12 +11,16 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch import nn
 
 from src.evaluate import evaluate, format_metrics, log_result
 from src.models.mlp import MLPModel
+
+matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
 
 SEED = 42
 
@@ -54,8 +58,8 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
     for epoch in range(1, args.epochs + 1):
         model.train()
         total = 0.0
-        # 只打散「已切好的訓練樣本」順序，不影響時間切分
-        for idx in torch.randperm(len(x_train), device=device).split(args.batch_size):
+        # 批次依時間順序、不打散，與 LSTM / GRU 的比較條件一致（#14）
+        for idx in torch.arange(len(x_train), device=device).split(args.batch_size):
             optimizer.zero_grad()
             loss = loss_fn(model(x_train[idx]), y_train[idx])
             loss.backward()
@@ -86,14 +90,6 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
 
 
 def plot_loss(history, path: Path) -> None:
-    try:
-        import matplotlib  # 不是專案必要依賴，沒裝就跳過畫圖
-
-        matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("matplotlib 未安裝，略過 loss 曲線")
-        return
     path.parent.mkdir(parents=True, exist_ok=True)
     epochs = range(1, len(history["train"]) + 1)
     plt.figure(figsize=(6, 4))

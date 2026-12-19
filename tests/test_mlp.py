@@ -59,6 +59,23 @@ def test_early_stopping_restores_best_weights() -> None:
     assert val_mse == pytest.approx(best, rel=1e-4)
 
 
+def test_training_batches_keep_time_order() -> None:
+    seen = []
+
+    class Recorder(MLPModel):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            if self.training:
+                seen.append(x[:, 0, 0].detach().clone())
+            return super().forward(x)
+
+    x_tr, y_tr, x_va, y_va, _, _ = train_mlp.fake_dataset(window=6, n=100)
+    x_tr[:, 0, 0] = np.arange(len(x_tr))  # 用樣本編號標記時間順序
+    args = Namespace(lr=1e-3, batch_size=16, epochs=2, patience=5)
+    train_mlp.train(Recorder(window=6, num_features=11), x_tr, y_tr, x_va, y_va, args, "cpu")
+    order = torch.arange(len(x_tr), dtype=torch.float32)
+    assert torch.equal(torch.cat(seen), torch.cat([order, order]))
+
+
 @pytest.mark.parametrize("split", ["val", "test"])
 def test_real_run_logs_in_ugm3(
     split: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

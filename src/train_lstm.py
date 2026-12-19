@@ -1,8 +1,9 @@
 """Train the LSTM model and evaluate it on the test set (Issue #13).
 
 Usage:
-    uv run python -m src.train_lstm            # 使用 #6 的真實資料
-    uv run python -m src.train_lstm --fake     # 用假資料測試流程（不寫入 results.csv）
+    uv run python -m src.train_lstm                # 訓練並在 test 集評估
+    uv run python -m src.train_lstm --split val    # 調參用 (#14)：只看 val，不碰 test
+    uv run python -m src.train_lstm --fake         # 用假資料測試流程（不寫入 results.csv）
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from src.dataset import inverse_transform_pm25, load_dataset
 from src.evaluate import evaluate, evaluate_and_log, format_metrics
 from src.models.lstm import LSTMModel
 
@@ -32,15 +34,12 @@ def fake_dataset(window: int, num_features: int = 11, n: int = 2000):
 
 
 def load_data(window: int, features: str, fake: bool):
-    """回傳 (X_train, y_train, X_val, y_val, X_test, y_test), (pm25_mean, pm25_std)。
-
-    X、y 都是正規化後的值；PM2.5 的 mean / std 用來把預測轉回 μg/m³。
+    """回傳正規化後的 (X_train, y_train, X_val, y_val, X_test, y_test)，
+    以及把 PM2.5 轉回 μg/m³ 的函式。
     """
     if fake:
-        return fake_dataset(window), (30.0, 10.0)
-    # TODO(#6): load_dataset 完成後在這裡接上，並從 train 上 fit 的 scaler
-    # 取出 PM2.5 的 mean / std。在那之前直接報錯，避免寫入單位錯誤的結果。
-    raise NotImplementedError("真實資料要等 #6 的 load_dataset 完成，目前請用 --fake")
+        return fake_dataset(window), lambda y: y * 10.0 + 30.0
+    return load_dataset(window, features), inverse_transform_pm25
 
 
 def train(model, x_train, y_train, x_val, y_val, args, device):
@@ -48,7 +47,7 @@ def train(model, x_train, y_train, x_val, y_val, args, device):
     loader = DataLoader(
         TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train)),
         batch_size=args.batch_size,
-        shuffle=True,  # 只打散「已切好的訓練樣本」順序，不影響時間切分
+        shuffle=False,  # 批次依時間順序，與 GRU 的比較條件一致（#14、#17）
     )
     x_val_t = torch.from_numpy(x_val).to(device)
     y_val_t = torch.from_numpy(y_val).to(device)
@@ -108,7 +107,7 @@ def plot_loss(history, path: Path) -> None:
     plt.close()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Train LSTM for PM2.5 forecasting")
     parser.add_argument("--window", type=int, default=24)
     parser.add_argument("--features", default="all")
@@ -120,14 +119,15 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--no-residual", action="store_true", help="關閉殘差預測（#14 比較用）")
+    parser.add_argument("--split", choices=("val", "test"), default="test", help="評估用的資料")
     parser.add_argument("--fake", action="store_true", help="用假資料測試流程")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     torch.manual_seed(SEED)
     np.random.seed(SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    (x_train, y_train, x_val, y_val, x_test, y_test), (pm_mean, pm_std) = load_data(
+    (x_train, y_train, x_val, y_val, x_test, y_test), to_ugm3 = load_data(
         args.window, args.features, args.fake
     )
     model = LSTMModel(
@@ -140,27 +140,26 @@ def main() -> None:
     ).to(device)
     model, history = train(model, x_train, y_train, x_val, y_val, args, device)
 
-    # 假資料的輸出放在 results/checkpoints/（不進 git），不會蓋掉真正的模型與結果
-    out_dir = Path("results/checkpoints/lstm_fake" if args.fake else "models/lstm")
-    fig_path = (
-        out_dir / "loss.png" if args.fake else Path("results/figures/lstm_loss.png")
-    )
+    # 只有正式評估 test 時才寫進 models/；調參與假資料放 results/checkpoints/（不進 git）
+    final = args.split == "test" and not args.fake
+    out_dir = Path("models/lstm") if final else Path("results/checkpoints/lstm")
+    fig_path = Path("results/figures/lstm_loss.png") if final else out_dir / "loss.png"
     model.save(out_dir, metadata={"lr": args.lr, "batch_size": args.batch_size, "seed": SEED})
     plot_loss(history, fig_path)
 
     # 反正規化回 μg/m³ 再算指標（AGENTS.md 實驗約定）
-    y_test = y_test * pm_std + pm_mean
-    y_pred = model.predict(x_test) * pm_std + pm_mean
+    x_eval, y_eval = (x_val, y_val) if args.split == "val" else (x_test, y_test)
+    y_true, y_pred = to_ugm3(y_eval), to_ugm3(model.predict(x_eval))
     if args.fake:
-        metrics = evaluate(y_test, y_pred)
+        metrics = evaluate(y_true, y_pred)
     else:
         note = (
             f"seed={SEED};layers={args.layers};hidden={args.hidden};"
             f"dropout={args.dropout};residual={not args.no_residual};"
-            f"lr={args.lr};batch={args.batch_size};split=test"
+            f"lr={args.lr};batch={args.batch_size};split={args.split}"
         )
         metrics = evaluate_and_log(
-            y_test, y_pred, model="lstm", window=args.window,
+            y_true, y_pred, model="lstm", window=args.window,
             features=args.features, note=note,
         )
     print(format_metrics(metrics))

@@ -171,3 +171,21 @@ uv run pytest
    ```bash
    uv run python -m src.dataset summary
    ```
+
+### GRU 訓練與調參（Issue #16）
+
+GRU 的最後時間步讀出層與殘差預測沿用 [LSTM PR #25](https://github.com/000hen/pollution_prediction/pull/25) 的設計，循環層改為 `torch.nn.GRU`。
+
+```bash
+# 用預設設定做驗證，資料缺少時會由 src/hub.py 從 Hugging Face 下載
+uv run python -m src.train_gru
+
+# 先用第一組學習率和批次大小篩選架構，再搜尋入選架構的學習率和批次大小
+uv run python -m src.train_gru --site 板橋 --hidden 32 64 128 --layers 1 2 \
+  --lr 0.001 0.0003 --dropout 0 0.2 --batch-size 64 128 \
+  --epochs 15 --patience 5 --staged-search --test
+```
+
+每組以驗證 MSE 選擇 checkpoint，並以還原至 `μg/m³` 的驗證集六時距平均 RMSE 排序。單層 GRU 的層間 dropout 固定為 0。
+每組驗證結果都會附加至 `results/results.csv`，並標為 `split=val`。加上 `--test` 時，只評估入選模型的測試集表現一次，結果標為 `split=test`，模型存到 `models/gru/`。
+正式模型可用 `uv run python -m src.hub push-model gru` 上傳。

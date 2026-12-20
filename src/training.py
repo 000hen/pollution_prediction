@@ -21,7 +21,8 @@ def train(
     batch_size: int,
     epochs: int,
     patience: int,
-    device: torch.device,
+    device: torch.device | str,
+    batch_validation: bool = True,
 ) -> dict[str, list[float]]:
     """Train in chronological order and restore the weights with the lowest val MSE."""
     if not len(x_train) or not len(x_val):
@@ -30,7 +31,11 @@ def train(
     train_data = TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train))
     train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=False)
     val_data = TensorDataset(torch.from_numpy(x_val), torch.from_numpy(y_val))
-    val_loader = DataLoader(val_data, batch_size=batch_size, shuffle=False)
+    if batch_validation:
+        val_batches = DataLoader(val_data, batch_size=batch_size, shuffle=False)
+    else:
+        # Keep LSTM's full-split validation and its existing RNG sequence.
+        val_batches = (tuple(tensor.to(device) for tensor in val_data.tensors),)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.MSELoss()
     history: dict[str, list[float]] = {"train": [], "val": []}
@@ -51,7 +56,7 @@ def train(
         model.eval()
         with torch.no_grad():
             val_total = 0.0
-            for xb, yb in val_loader:
+            for xb, yb in val_batches:
                 loss = loss_fn(model(xb.to(device)), yb.to(device))
                 val_total += loss.item() * len(xb)
         val_loss = val_total / len(val_data)
@@ -69,6 +74,7 @@ def train(
         else:
             bad_epochs += 1
             if bad_epochs >= patience:
+                print(f"early stopping at epoch {epoch}", flush=True)
                 break
 
     if best_state is None:

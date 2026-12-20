@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "huggingface-hub>=2.8.0",
+  "matplotlib>=3.11.2",
   "numpy>=2.2.6",
   "pandas>=3.1.2",
   "pyarrow>=26.0.1",

@@ -106,22 +106,24 @@ def plot_loss(history, path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    # 預設值為 #11 調參選出的最佳設定
     parser = argparse.ArgumentParser(description="Train MLP for PM2.5 forecasting")
     parser.add_argument("--window", type=int, default=24)
     parser.add_argument("--features", default="all")
     parser.add_argument("--hidden", type=int, default=64)
-    parser.add_argument("--layers", type=int, default=2)
-    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--layers", type=int, default=1)
+    parser.add_argument("--dropout", type=float, default=0.4)
     parser.add_argument("--no-residual", action="store_true", help="關閉殘差預測")
-    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--patience", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--split", choices=("val", "test"), default="test", help="評估用的資料")
     parser.add_argument("--fake", action="store_true", help="用假資料測試流程")
     args = parser.parse_args(argv)
 
-    torch.manual_seed(SEED)
+    torch.manual_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     (x_train, y_train, x_val, y_val, x_test, y_test), to_ugm3 = load_data(
@@ -146,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
             "features": args.features,
             "lr": args.lr,
             "batch_size": args.batch_size,
-            "seed": SEED,
+            "seed": args.seed,
         },
     )
     print(f"model saved to {out_dir}")
@@ -161,7 +163,7 @@ def main(argv: list[str] | None = None) -> None:
             window=args.window,
             features=args.features,
             note=(
-                f"seed={SEED};layers={args.layers};hidden={args.hidden};"
+                f"seed={args.seed};layers={args.layers};hidden={args.hidden};"
                 f"dropout={args.dropout};residual={not args.no_residual};"
                 f"lr={args.lr};batch={args.batch_size};split={args.split}"
             ),

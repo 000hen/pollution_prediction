@@ -15,12 +15,11 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
 
 from src.dataset import inverse_transform_pm25, load_dataset
 from src.evaluate import evaluate, evaluate_and_log, format_metrics
 from src.models.lstm import LSTMModel
+from src.training import train as train_forecaster
 
 matplotlib.use("Agg")  # 只存檔、不開視窗，避免 Windows 上 Tk 初始化失敗
 
@@ -48,47 +47,19 @@ def load_data(window: int, features: str, fake: bool):
 
 def train(model, x_train, y_train, x_val, y_val, args, device):
     """MSE + Adam，用 val loss 做 early stopping，回傳最佳模型與 loss 紀錄。"""
-    loader = DataLoader(
-        TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train)),
+    history = train_forecaster(
+        model,
+        x_train,
+        y_train,
+        x_val,
+        y_val,
+        lr=args.lr,
         batch_size=args.batch_size,
-        shuffle=False,  # 批次依時間順序，與 GRU 的比較條件一致（#14、#17）
+        epochs=args.epochs,
+        patience=args.patience,
+        device=device,
+        batch_validation=False,
     )
-    x_val_t = torch.from_numpy(x_val).to(device)
-    y_val_t = torch.from_numpy(y_val).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    loss_fn = nn.MSELoss()
-
-    history = {"train": [], "val": []}
-    best_val, best_state, bad_epochs = float("inf"), None, 0
-    for epoch in range(1, args.epochs + 1):
-        model.train()
-        total = 0.0
-        for xb, yb in loader:
-            xb, yb = xb.to(device), yb.to(device)
-            optimizer.zero_grad()
-            loss = loss_fn(model(xb), yb)
-            loss.backward()
-            optimizer.step()
-            total += loss.item() * len(xb)
-        train_loss = total / len(loader.dataset)
-
-        model.eval()
-        with torch.no_grad():
-            val_loss = loss_fn(model(x_val_t), y_val_t).item()
-        history["train"].append(train_loss)
-        history["val"].append(val_loss)
-        print(f"epoch {epoch:3d}  train {train_loss:.4f}  val {val_loss:.4f}")
-
-        if val_loss < best_val:
-            best_val, bad_epochs = val_loss, 0
-            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        else:
-            bad_epochs += 1
-            if bad_epochs >= args.patience:
-                print(f"early stopping at epoch {epoch}")
-                break
-
-    model.load_state_dict(best_state)
     return model, history
 
 

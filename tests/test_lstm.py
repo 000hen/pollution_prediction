@@ -41,27 +41,37 @@ def test_residual_adds_last_pm25():
     assert torch.allclose(model(x), x[:, -1, :1].expand(3, 6))
 
 
-@pytest.mark.parametrize("split", ["val", "test"])
-def test_train_on_dataset_logs_selected_split(tmp_path, monkeypatch, split):
-    """用合成的清洗後資料走完真實資料路徑；調參（val）不可動到正式模型。"""
+@pytest.mark.parametrize(
+    ("window", "split", "final"),
+    [(24, "val", False), (24, "test", True), (6, "test", False)],
+)
+def test_train_on_dataset_logs_selected_split(tmp_path, monkeypatch, window, split, final):
+    """用合成的清洗後資料走完真實資料路徑；只有最終設定的 test 會寫進 models/lstm。
+
+    調參（val）與視窗比較（#8，W≠24）都不可覆蓋正式模型。
+    """
     monkeypatch.chdir(tmp_path)
     processed = tmp_path / "data" / "processed"
     processed.mkdir(parents=True)
-    values = np.random.default_rng(42).uniform(1, 30, size=(200, 11))
+    values = np.random.default_rng(42).uniform(1, 30, size=(400, 11))
     data = pd.DataFrame(values, columns=FEATURE_SETS["all"])
     data.insert(0, "time", pd.date_range("2023-01-01", periods=len(data), freq="h"))
     data.to_csv(processed / "板橋_clean.csv", index=False)
 
-    main(["--window", "6", "--hidden", "4", "--epochs", "1", "--split", split])
+    main(["--window", str(window), "--hidden", "4", "--epochs", "1", "--split", split])
 
     with (tmp_path / "results" / "results.csv").open(encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 7
+    assert all(row["window"] == str(window) for row in rows)
     assert all(row["note"].endswith(f"split={split}") for row in rows)
     # 均勻分布 1–30 的誤差約數個 μg/m³；若沒反正規化，RMSE 會在 1 附近
     assert float(rows[-1]["rmse"]) > 4
-    assert (tmp_path / "models" / "lstm").exists() == (split == "test")
-    figure = "results/figures/lstm_loss.png" if split == "test" else "results/checkpoints/lstm/loss.png"
+    assert (tmp_path / "models" / "lstm").exists() == final
+    figure = (
+        "results/figures/lstm_loss.png" if final
+        else f"results/checkpoints/lstm_w{window}/loss.png"
+    )
     assert (tmp_path / figure).stat().st_size > 0
 
 

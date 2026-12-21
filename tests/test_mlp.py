@@ -96,7 +96,7 @@ def test_real_run_logs_in_ugm3(
     assert len(rows) == 7
     assert all(r["model"] == "mlp" and r["note"].endswith(f"split={split}") for r in rows)
 
-    saved = tmp_path / ("models/mlp" if split == "test" else "results/checkpoints/mlp")
+    saved = tmp_path / ("models/mlp" if split == "test" else "results/checkpoints/mlp_w24")
     x, y = (data[2], data[3]) if split == "val" else (data[4], data[5])
     mae_ugm3 = 10.0 * np.abs(MLPModel.load(saved).predict(x) - y).mean()
     assert float(rows[-1]["mae"]) == pytest.approx(mae_ugm3, abs=1e-3)
@@ -109,3 +109,17 @@ def test_fake_run_does_not_write_results(
     train_mlp.main(["--fake", "--epochs", "1"])
     assert not (tmp_path / "results" / "results.csv").exists()
     assert not (tmp_path / "models").exists()
+
+
+def test_window_test_run_does_not_overwrite_final_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        train_mlp,
+        "load_data",
+        lambda window, features, fake: (train_mlp.fake_dataset(window, n=200), lambda y: y),
+    )
+    monkeypatch.chdir(tmp_path)
+    train_mlp.main(["--window", "6", "--split", "test", "--epochs", "1"])
+    assert not (tmp_path / "models").exists()
+    assert (tmp_path / "results" / "checkpoints" / "mlp_w6" / "weights.pt").exists()

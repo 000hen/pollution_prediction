@@ -1,0 +1,81 @@
+"""Unit tests for the comparison tables and figures (Issue #36)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from src import config, plots
+from src.evaluate import format_note, log_result
+
+
+def log(path: Path, model: str, value: float, note: str, window: int = 24, features: str = "all") -> None:
+    row = {"mae": value, "rmse": value, "r2": 1 - value}
+    metrics = {"per_horizon": {h: row for h in range(1, 7)}, "avg": row}
+    log_result(metrics, model=model, window=window, features=features, note=note, csv_path=path)
+
+
+def test_baseline_is_chosen_on_val_and_duplicated_test_raises(tmp_path):
+    path = tmp_path / "results.csv"
+    log(path, "persistence", 0.6, "n=1;split=val", features="pm25_only")
+    log(path, "persistence", 0.9, "n=1;split=test", features="pm25_only")
+    log(path, "moving_avg", 0.7, "n=3;split=val", features="pm25_only")
+    log(path, "moving_avg", 0.8, "n=3;split=test", features="pm25_only")
+    log(path, "mlp", 0.5, "seed=42;split=test")
+    log(path, "mlp", 0.1, "seed=42;experiment=ablation;split=test")
+
+    df = plots.load((*plots.BASELINES, "mlp"), path)
+    assert plots.best_baseline(df) == "Persistence"
+    assert list(plots.test_table(df, "rmse").index) == ["Persistence", "Moving avg 3h", "MLP"]
+
+    log(path, "mlp", 0.5, "seed=43;split=test")
+    with pytest.raises(ValueError, match="重複"):
+        plots.test_table(plots.load(("mlp",), path), "rmse")
+
+
+def test_val_seed_table_only_uses_tested_config(tmp_path):
+    path = tmp_path / "results.csv"
+    tested = "hidden=8;residual=True;lr=0.001"
+    for seed, value in ((42, 0.2), (43, 0.4)):
+        for model in ("lstm", "mlp"):
+            log(path, model, value, f"seed={seed};{tested};split=val")
+    log(path, "lstm", 0.6, "seed=42;hidden=8;residual=False;lr=0.001;split=val")
+    log(path, "lstm", 0.9, "seed=42;hidden=16;residual=True;lr=0.001;split=val")
+    for model in ("lstm", "mlp"):
+        log(path, model, 0.9, f"seed=42;{tested};split=test")
+
+    table = plots.val_seed_table(plots.load(("lstm", "mlp"), path))
+    assert table.loc["LSTM", "n"] == 2 and round(table.loc["LSTM", "mean"], 6) == 0.3
+    assert table.loc["LSTM（關閉殘差）", "mean"] == 0.6
+    assert round(table.loc["MLP", "mean"], 6) == 0.3
+
+
+def test_window_table_picks_best_on_val(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "results.csv"
+    final = config.FINAL["mlp"]
+    for w, values in ((6, (0.6, 0.8, 0.7)), (12, (0.5, 0.5, 0.5)), (24, (0.5, 0.7, 0.6))):
+        for seed, value in zip(config.SEEDS, values):
+            log(path, "mlp", value, format_note(seed, final, "val"), window=w)
+    for w, value in ((6, 0.1), (12, 0.3), (24, 0.2)):
+        log(path, "mlp", value, format_note(42, final, "test"), window=w)
+    log(path, "mlp", 0.0, format_note(42, final | {"hidden": 8}, "val"), window=6)
+
+    plots.window("mlp", path)
+    text = Path("results/figures/window_mlp.md").read_text(encoding="utf-8")
+    assert "最佳視窗為 W=12" in text
+    assert "| W=6 | 3 | 0.700 | 0.600 | 0.800 |" in text
+    assert Path("results/figures/window_mlp.png").stat().st_size > 0
+
+
+def test_ablation_pairs_each_seed_with_its_control(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "results.csv"
+    for seed, control in zip(config.SEEDS, (1.0, 2.0, 3.0)):
+        log(path, "gru", control, f"seed={seed};experiment=ablation;split=test")
+        log(path, "gru", control + 0.3, f"seed={seed};experiment=ablation;split=test", features="no_rh")
+
+    plots.ablation("gru", path)
+    text = Path("results/figures/ablation_gru.md").read_text(encoding="utf-8")
+    assert "| 移除濕度 | 1.3000 | 2.3000 | 3.3000 | 2.3000 | +0.3000 |" in text

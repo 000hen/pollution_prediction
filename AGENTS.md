@@ -88,16 +88,25 @@ models/           # 各模型最佳權重與 config.json（由 HF 同步，不�
   lstm/
   gru/
 src/
-  evaluate.py     # 共用評估與結果紀錄（Issue #2）
+  __main__.py     # 所有實驗的唯一入口（Issue #36）
+  config.py       # 最終設定、調參範圍與輸出路徑
+  training.py     # 共用訓練迴圈
+  experiments.py  # train / tune / window / ablation / benchmark
+  plots.py        # 比較表與圖表
+  evaluate.py     # 共用評估、結果紀錄與 read_results()（Issue #2）
   hub.py          # Hugging Face 資料與模型同步（Issue #23）
-  models/         # base.py, baseline.py, mlp.py, lstm.py, gru.py
+  models/         # base.py, baseline.py, mlp.py, lstm.py, gru.py；MODELS 依名稱取模型
 results/
-  results.csv     # 實驗結果總表
-  figures/        # EDA 與比較圖表
-  checkpoints/    # 訓練中暫存權重（不進 git）
-tests/            # 單元測試
+  results.csv     # 實驗結果總表（只追加）
+  figures/        # <實驗>_<模型>.png 與同名 .md
+  checkpoints/    # <模型>/<run>/ 暫存權重（不進 git）
+tests/            # test_<模組>.py
+docs/             # report_<部分>.md 草稿，#20 併入 report.md
 ```
+
+- **新增模型或實驗不新增入口腳本**：模型加到 `src/models/` 並登記在 `MODELS`，實驗加成 `src/experiments.py` 的函式並在 `src/__main__.py` 加子指令。
 
 - Python 版本：`3.12`（見 `.python-version`），套件管理使用 `uv`。
 - 執行測試：`uv run pytest`
+- 實驗：`uv run python -m src train --model lstm --split val`（其他指令見 README「實驗指令」）
 - HF 同步：`uv run python -m src.hub pull-data` / `uv run python -m src.hub pull-model lstm`

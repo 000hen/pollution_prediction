@@ -61,11 +61,11 @@ $$
 | 0.001 | 5.366 | **5.343** |
 | 0.0003 | 5.515 | 5.451 |
 
-選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/lstm_loss.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重。
+選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/loss_lstm.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重。
 
 ## 結果：LSTM 與 MLP、baseline 的比較
 
-test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
+test 集 RMSE，種子 42（MAE、R² 見 `results/figures/compare_mlp_lstm.md`）：
 
 | 方法 | 1h | 2h | 3h | 4h | 5h | 6h | 平均 |
 |---|---|---|---|---|---|---|---|
@@ -74,7 +74,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 | MLP | 3.012 | 3.616 | 4.022 | 4.336 | 4.586 | 4.782 | 4.059 |
 | LSTM | 2.969 | 3.571 | 3.964 | 4.257 | 4.473 | 4.660 | 3.982 |
 
-![各時距的 test RMSE](../results/figures/lstm_vs_mlp.png)
+![各時距的 test RMSE](../results/figures/compare_mlp_lstm.png)
 
 同一設定在 val 集以種子 42、43、44 訓練的平均 RMSE：
 

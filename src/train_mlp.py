@@ -139,9 +139,13 @@ def main(argv: list[str] | None = None) -> None:
     ).to(device)
     model, history = train(model, x_train, y_train, x_val, y_val, args, device)
 
-    # 只有正式評估 test 時才寫進 models/；調參與假資料放 results/checkpoints/（不進 git）
-    final = args.split == "test" and not args.fake
-    out_dir = Path("models/mlp") if final else Path("results/checkpoints/mlp")
+    # 只有最終設定（W=24、全部特徵、種子 42）評估 test 時才寫進 models/；
+    # 調參、視窗比較（#8）與假資料放 results/checkpoints/（不進 git），避免覆蓋最終權重
+    final = (
+        args.split == "test" and not args.fake
+        and args.window == 24 and args.features == "all" and args.seed == SEED
+    )
+    out_dir = Path("models/mlp") if final else Path(f"results/checkpoints/mlp_w{args.window}")
     model.save(
         out_dir,
         metadata={

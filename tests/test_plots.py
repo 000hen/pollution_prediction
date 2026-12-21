@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from src import config, plots
@@ -32,6 +33,35 @@ def test_baseline_is_chosen_on_val_and_duplicated_test_raises(tmp_path):
     log(path, "mlp", 0.5, "seed=43;split=test")
     with pytest.raises(ValueError, match="重複"):
         plots.test_table(plots.load(("mlp",), path), "rmse")
+
+
+def test_four_model_comparison_uses_only_official_test_runs(tmp_path):
+    path = tmp_path / "results.csv"
+    log(path, "persistence", 0.6, "n=1;split=val", features="pm25_only")
+    log(path, "persistence", 0.9, "n=1;split=test", features="pm25_only")
+    log(path, "moving_avg", 0.7, "n=3;split=val", features="pm25_only")
+    log(path, "moving_avg", 0.8, "n=3;split=test", features="pm25_only")
+    for model in ("mlp", "lstm", "gru"):
+        log(path, model, 0.5, "seed=42;split=test")
+    log(path, "gru", 0.1, "seed=42;split=test;experiment=ablation")
+    log(path, "gru", 0.2, "seed=43;split=test")
+    log(path, "lstm", 0.4, "seed=42;split=test", window=6)
+
+    rows, baseline_hours = plots.comparison_runs(path)
+    assert baseline_hours == 1
+    scores = plots.test_table(rows, "rmse")["avg"].to_dict()
+    assert scores == {"Persistence": 0.9, "MLP": 0.5, "LSTM": 0.5, "GRU": 0.5}
+
+
+def test_first_full_week_uses_the_same_targets_for_both_horizons():
+    start = np.datetime64("2025-08-01T00")
+    first = start + np.r_[0:100, 110:300].astype("timedelta64[h]")
+    times = first[:, None] + np.arange(6).astype("timedelta64[h]")
+    week = plots.first_common_week(times)
+    assert len(week) == 168
+    assert np.isin(week, times[:, 0]).all() and np.isin(week, times[:, -1]).all()
+    assert week[0] == start + np.timedelta64(115, "h")
+    assert (np.diff(week) == np.timedelta64(1, "h")).all()
 
 
 def test_val_seed_table_only_uses_tested_config(tmp_path):

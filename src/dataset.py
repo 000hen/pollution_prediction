@@ -265,6 +265,24 @@ def _transform_df(df: pd.DataFrame, scaler: StandardScaler) -> pd.DataFrame:
     return pd.DataFrame(transformed, index=df.index, columns=list(CLEAN_FEATURE_COLUMNS))
 
 
+def _window_indices(mask_values, target_values, window, horizon):
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+
+    # Prefix sums let us check each candidate without examining every row again.
+    feat_valid = np.isfinite(mask_values).all(axis=1)
+    target_valid = np.isfinite(target_values)
+    feat_prefix = np.concatenate(([0], np.cumsum(feat_valid, dtype=np.int64)))
+    target_prefix = np.concatenate(([0], np.cumsum(target_valid, dtype=np.int64)))
+    starts = np.arange(len(mask_values) - window - horizon + 1, dtype=np.int64)
+    x_ok = (feat_prefix[starts + window] - feat_prefix[starts]) == window
+    y_ok = (target_prefix[starts + window + horizon] - target_prefix[starts + window]) == horizon
+    starts = starts[x_ok & y_ok, None]
+    return starts + np.arange(window), starts + window + np.arange(horizon)
+
+
 def build_sliding_windows(
     feature_values: np.ndarray,
     target_values: np.ndarray,
@@ -283,46 +301,53 @@ def build_sliding_windows(
         mask_values: Optional 2D array ``[T, F_all]`` used to determine valid input
             windows consistently across feature ablation runs.
     """
-    if window < 1:
-        raise ValueError(f"window must be >= 1, got {window}")
-    if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
-
-    total_len = feature_values.shape[0]
-    num_features = feature_values.shape[1]
-    num_candidates = total_len - window - horizon + 1
-    if num_candidates <= 0:
-        return (
-            np.empty((0, window, num_features), dtype=np.float32),
-            np.empty((0, horizon), dtype=np.float32),
-        )
-
     check_arr = mask_values if mask_values is not None else feature_values
-    # Per-timestep validity for input features and target.
-    feat_row_valid = np.isfinite(check_arr).all(axis=1)
-    target_valid = np.isfinite(target_values)
+    x_indices, y_indices = _window_indices(check_arr, target_values, window, horizon)
+    return feature_values[x_indices].astype(np.float32), target_values[y_indices].astype(np.float32)
 
-    # Prefix sums allow O(T) window validity checks without Python loops over every element.
-    feat_prefix = np.concatenate(([0], np.cumsum(feat_row_valid, dtype=np.int64)))
-    target_prefix = np.concatenate(([0], np.cumsum(target_valid, dtype=np.int64)))
 
-    starts = np.arange(num_candidates, dtype=np.int64)
-    x_ok = (feat_prefix[starts + window] - feat_prefix[starts]) == window
-    y_ok = (target_prefix[starts + window + horizon] - target_prefix[starts + window]) == horizon
-    valid_starts = starts[x_ok & y_ok]
-
-    if len(valid_starts) == 0:
-        return (
-            np.empty((0, window, num_features), dtype=np.float32),
-            np.empty((0, horizon), dtype=np.float32),
+def _load_raw_splits(site, data_dir, split_ratios, auto_pull):
+    data_root = Path(data_dir)
+    processed_dir = data_root / "processed"
+    use_prebuilt_splits = split_ratios == DEFAULT_SPLIT_RATIOS
+    if use_prebuilt_splits and not _has_parquet_splits(processed_dir):
+        has_clean = any(processed_dir.glob("*_clean.parquet")) or any(
+            processed_dir.glob("*_clean.csv")
         )
+        if not has_clean and auto_pull:
+            pull_data(local_dir=str(data_root), force=True)
 
-    x_indices = valid_starts[:, None] + np.arange(window, dtype=np.int64)[None, :]
-    y_indices = valid_starts[:, None] + window + np.arange(horizon, dtype=np.int64)[None, :]
+    if use_prebuilt_splits and _has_parquet_splits(processed_dir):
+        return tuple(
+            _read_parquet_split(processed_dir / name, site=site)
+            for name in PARQUET_SPLIT_FILENAMES
+        )
+    clean_path = resolve_clean_csv(site=site, data_dir=data_root, auto_pull=auto_pull)
+    return chronological_split(_read_clean_table(clean_path), ratios=split_ratios)
 
-    X = feature_values[x_indices].astype(np.float32, copy=True)
-    y = target_values[y_indices].astype(np.float32, copy=True)
-    return X, y
+
+def load_test_windows(
+    window: int = DEFAULT_WINDOW,
+    *,
+    site: str | None = None,
+    data_dir: str | Path = "data",
+    auto_pull: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, StandardScaler]:
+    """Load official all-feature test windows with a timestamp for each target.
+
+    Return scaled ``X``, scaled ``y``, target timestamps shaped like ``y``, and
+    the train-fitted scaler. This in-memory scaler leaves local artifacts intact.
+    """
+    train, _, test = _load_raw_splits(site, data_dir, DEFAULT_SPLIT_RATIOS, auto_pull)
+    scaler = fit_scaler(train)
+    scaled = _transform_df(test, scaler)
+    features = scaled.to_numpy(dtype=np.float64)
+    targets = scaled[TARGET_COLUMN].to_numpy(dtype=np.float64)
+    x_indices, y_indices = _window_indices(features, targets, window, NUM_HORIZONS)
+    return (
+        features[x_indices].astype(np.float32), targets[y_indices].astype(np.float32),
+        test.index.to_numpy(dtype="datetime64[ns]")[y_indices], scaler,
+    )
 
 
 def load_dataset(
@@ -347,26 +372,7 @@ def load_dataset(
         ``[N, window, F]`` (``float32``) and ``y`` shape ``[N, horizon]`` (``float32``).
     """
     selected_cols = resolve_feature_columns(features=features, drop_features=drop_features)
-    data_root = Path(data_dir)
-    processed_dir = data_root / "processed"
-
-    use_prebuilt_splits = split_ratios == DEFAULT_SPLIT_RATIOS
-    if use_prebuilt_splits and not _has_parquet_splits(processed_dir):
-        # If neither Parquet splits nor local clean files exist, pull from HF once.
-        has_any_clean = any(processed_dir.glob("*_clean.parquet")) or any(
-            processed_dir.glob("*_clean.csv")
-        )
-        if not has_any_clean and auto_pull:
-            pull_data(local_dir=str(data_root), force=True)
-
-    if use_prebuilt_splits and _has_parquet_splits(processed_dir):
-        train_raw = _read_parquet_split(processed_dir / "train.parquet", site=site)
-        val_raw = _read_parquet_split(processed_dir / "val.parquet", site=site)
-        test_raw = _read_parquet_split(processed_dir / "test.parquet", site=site)
-    else:
-        clean_path = resolve_clean_csv(site=site, data_dir=data_root, auto_pull=auto_pull)
-        df = _read_clean_table(clean_path)
-        train_raw, val_raw, test_raw = chronological_split(df, ratios=split_ratios)
+    train_raw, val_raw, test_raw = _load_raw_splits(site, data_dir, split_ratios, auto_pull)
 
     if scale:
         scaler = fit_scaler(train_raw)

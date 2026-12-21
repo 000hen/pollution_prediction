@@ -1,6 +1,7 @@
 """Comparison tables and figures written to results/figures (Issue #36).
 
-``python -m src plots`` regenerates every figure that only needs results/results.csv.
+``python -m src plots`` regenerates comparison tables and figures from the official
+results CSV, using the final Hugging Face checkpoints for prediction plots.
 """
 
 from __future__ import annotations
@@ -12,14 +13,21 @@ import numpy as np
 import pandas as pd
 
 from src import config
-from src.evaluate import DEFAULT_RESULTS_PATH, format_note, read_results
+from src.dataset import DEFAULT_SITE, DEFAULT_WINDOW, inverse_transform_pm25, load_test_windows
+from src.evaluate import DEFAULT_RESULTS_PATH, evaluate, format_note, read_results
+from src.hub import pull_model
+from src.models import MODELS
+from src.models.baseline import MovingAverageForecaster
 
 matplotlib.use("Agg")
+from matplotlib import dates as mdates
 import matplotlib.pyplot as plt
 
 METRICS = {"mae": "MAE (μg/m³)", "rmse": "RMSE (μg/m³)", "r2": "R²"}
 BASELINES = ("persistence", "moving_avg")
 COLORS = {"Persistence": "#f47230", "MLP": "#257de0", "LSTM": "#8e44ad", "GRU": "#AB4C24"}
+FORECAST_HORIZONS = (1, 6)
+WEEK_HOURS = 7 * 24
 
 
 def load(models: tuple[str, ...], path: Path = DEFAULT_RESULTS_PATH) -> pd.DataFrame:
@@ -52,18 +60,18 @@ def best_baseline(df: pd.DataFrame, models: tuple[str, ...] = BASELINES) -> str:
     return rows.loc[rows["rmse"].idxmin(), "label"]
 
 
-def metric_tables(df: pd.DataFrame) -> list[str]:
+def metric_tables(df: pd.DataFrame, decimals: int = 3) -> list[str]:
     lines = []
     for metric, title in METRICS.items():
         lines += ["", f"## {title}", "", "| 方法 | 1h | 2h | 3h | 4h | 5h | 6h | 平均 |", "|---" * 8 + "|"]
         lines += [
-            f"| {label} | " + " | ".join(f"{v:.3f}" for v in row) + " |"
+            f"| {label} | " + " | ".join(f"{v:.{decimals}f}" for v in row) + " |"
             for label, row in test_table(df, metric).iterrows()
         ]
     return lines
 
 
-def plot_rmse(df: pd.DataFrame, labels: list[str], path: Path) -> None:
+def plot_rmse(df: pd.DataFrame, labels: list[str], path: Path, *, annotate: bool = True) -> None:
     table = test_table(df, "rmse")[config.HORIZONS]
     markers = ["s", "o", "D", "^"]
     fig, ax = plt.subplots(figsize=(7, 4.2))
@@ -73,12 +81,13 @@ def plot_rmse(df: pd.DataFrame, labels: list[str], path: Path) -> None:
         color = COLORS.get(label, "#00b894")
         ax.plot(x, y, color=color, marker=markers[i % len(markers)], markersize=7, linewidth=2,
                 markeredgecolor="white", markeredgewidth=1.2, label=label)
-        ax.annotate(f"{label} {y.iloc[-1]:.2f}", (x[-1], y.iloc[-1]), xytext=(9, 7 * (i % 3 - 1)),
-                    textcoords="offset points", va="center", fontsize=9, color="#191919")
+        if annotate:
+            ax.annotate(f"{label} {y.iloc[-1]:.2f}", (x[-1], y.iloc[-1]), xytext=(9, 7 * (i % 3 - 1)),
+                        textcoords="offset points", va="center", fontsize=9, color="#191919")
     ax.set_title("Test RMSE by forecast horizon (lower is better)", loc="left", color="#191919")
     ax.set_xlabel("Forecast horizon (hours)", color="#666666")
     ax.set_ylabel("RMSE (μg/m³)", color="#666666")
-    ax.set_xlim(0.8, 7.6)
+    ax.set_xlim(0.8, 7.6 if annotate else 6.2)
     ax.set_xticks(x)
     ax.tick_params(colors="#666666", length=0)
     ax.grid(axis="y", color="#e7e7e7", linewidth=0.8)
@@ -200,6 +209,116 @@ def compare_lstm_gru(timings: dict[str, tuple[int, float, int]], machine: str,
     fig.suptitle("Banqiao test set · 24-hour input window")
     fig.savefig(config.FIGURES / "compare_lstm_gru.png", dpi=160)
     plt.close(fig)
+
+
+def comparison_runs(path: Path) -> tuple[pd.DataFrame, int]:
+    """Select the val-best baseline and the seed-42 official final test runs."""
+    df = load((*BASELINES, *MODELS), path)
+    is_baseline = df["model"].isin(BASELINES)
+    df = df[~is_baseline | df["features"].eq("pm25_only")]
+    baseline = best_baseline(df)
+    baseline_rows = df[df["label"].eq(baseline)]
+    baseline_hours = 1 if baseline == config.LABELS["persistence"] else int(baseline.split()[-1][:-1])
+    neural = df[~df["model"].isin(BASELINES) & df["seed"].eq(config.SEED)]
+    test = pd.concat([baseline_rows, neural]).query('split == "test"')
+
+    horizons = {*config.HORIZONS, "avg"}
+    for label in (baseline, *(config.LABELS[name] for name in MODELS)):
+        rows = test[test["label"].eq(label)]
+        if len(rows) != len(horizons) or set(rows["horizon"]) != horizons or rows["note"].nunique() != 1:
+            raise ValueError(f"Expected one complete official test run for {label} in {path}")
+    return test, baseline_hours
+
+
+def first_common_week(target_times: np.ndarray) -> np.ndarray:
+    """First 168 consecutive hours with targets at both plot horizons."""
+    first, last = FORECAST_HORIZONS
+    common = np.intersect1d(target_times[:, first - 1], target_times[:, last - 1])
+    blocks = np.split(common, np.flatnonzero(np.diff(common) != np.timedelta64(1, "h")) + 1)
+    for block in blocks:
+        if len(block) >= WEEK_HOURS:
+            return block[:WEEK_HOURS]
+    raise ValueError("No full week of common 1h and 6h targets in the test split")
+
+
+def verify_predictions(test: pd.DataFrame, actual: np.ndarray, predictions: dict[str, np.ndarray]) -> None:
+    """Check that the loaded checkpoints reproduce the recorded test metrics."""
+    for label, forecast in predictions.items():
+        metrics = evaluate(actual, forecast)
+        horizons = [*config.HORIZONS, "avg"]
+        rows = [metrics["per_horizon"][int(h)] for h in config.HORIZONS] + [metrics["avg"]]
+        expected = test[test["label"].eq(label)].set_index("horizon").loc[horizons, list(METRICS)]
+        actual_metrics = np.array([[row[metric] for metric in METRICS] for row in rows])
+        if not np.allclose(actual_metrics, expected.to_numpy(), rtol=0, atol=1e-4):
+            difference = np.max(np.abs(actual_metrics - expected.to_numpy()))
+            raise ValueError(f"{label} checkpoint or test data disagree with recorded metrics (max difference {difference:.6g})")
+
+
+def plot_forecast_week(week, target_times, actual, predictions, horizon: int, path: Path) -> None:
+    column = horizon - 1
+    indices = np.searchsorted(target_times[:, column], week)
+    fig, ax = plt.subplots(figsize=(10.8, 4.4), layout="constrained")
+    ax.plot(week, actual[indices, column], color="#222222", linewidth=1.9, label="Observed")
+    for (label, forecast), style in zip(predictions.items(), ("--", "-.", ":", "-"), strict=True):
+        ax.plot(week, forecast[indices, column], color=COLORS.get(label, "#65676b"),
+                linestyle=style, linewidth=1.35, label=label)
+    ax.xaxis.set_major_locator(mdates.DayLocator())
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))
+    ax.set(title=f"Banqiao test week · {horizon}-hour forecast", xlabel="Target date (Taiwan time)",
+           ylabel="PM2.5 (μg/m³)")
+    ax.grid(axis="y", alpha=0.25)
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.14), ncols=5)
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
+def plot_forecast_scatter(actual, forecast, best: str, path: Path) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(8.2, 4.05), layout="constrained", sharex=True, sharey=True)
+    columns = [horizon - 1 for horizon in FORECAST_HORIZONS]
+    low = min(0.0, actual[:, columns].min(), forecast[:, columns].min())
+    high = max(actual[:, columns].max(), forecast[:, columns].max()) * 1.04
+    for ax, horizon in zip(axes, FORECAST_HORIZONS, strict=True):
+        ax.scatter(actual[:, horizon - 1], forecast[:, horizon - 1], s=8, alpha=0.15,
+                   color=COLORS.get(best, "#00b894"), linewidths=0)
+        ax.plot([low, high], [low, high], color="#737579", linestyle="--", linewidth=1)
+        ax.set(title=f"{horizon}h", xlabel="Observed PM2.5 (μg/m³)", xlim=(low, high), ylim=(low, high))
+        ax.set_aspect("equal", adjustable="box")
+    axes[0].set_ylabel("Predicted PM2.5 (μg/m³)")
+    fig.suptitle(f"{best} · observed vs predicted on the full test set")
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
+def compare_all(path: Path = DEFAULT_RESULTS_PATH) -> None:
+    """Issue #19: official test tables and aligned forecasts from final checkpoints."""
+    test, baseline_hours = comparison_runs(path)
+    baseline = test.loc[test["model"].isin(BASELINES), "label"].iloc[0]
+    x_test, y_test, target_times, scaler = load_test_windows(site=DEFAULT_SITE)
+    actual = inverse_transform_pm25(y_test, scaler)
+    raw_pm25 = inverse_transform_pm25(x_test[:, :, :1], scaler)
+    predictions = {baseline: MovingAverageForecaster(baseline_hours).predict(raw_pm25)}
+    for name, model in MODELS.items():
+        directory = pull_model(name, local_dir=str(config.MODELS_DIR))
+        predictions[config.LABELS[name]] = inverse_transform_pm25(model.load(directory).predict(x_test), scaler)
+    verify_predictions(test, actual, predictions)
+
+    week = first_common_week(target_times)
+    start, end = (pd.Timestamp(week[index]).strftime("%Y-%m-%d %H:%M") for index in (0, -1))
+    best = test_table(test, "rmse")["avg"].idxmin()
+    lines = [
+        "# 四模型測試結果（Issue #19）", "",
+        f"使用板橋站測試集與 {DEFAULT_WINDOW} 小時輸入視窗。Baseline 為依驗證集平均 RMSE 選出的 {baseline}。",
+        f"表格取自 `results/results.csv` 的正式測試結果，三個神經網路皆使用全特徵與種子 {config.SEED}。",
+        f"折線圖採兩個預測時距都有結果的第一個連續 168 小時，以目標時間對齊，期間為 {start} 至 {end}（台灣時間）。",
+        f"散佈圖使用正式測試紀錄中平均 RMSE 最低的 {best}，顯示完整測試集的 1h 與 6h 預測。",
+        *metric_tables(test, decimals=4), "",
+    ]
+    write("compare_all", "\n".join(lines))
+    plot_rmse(test, list(predictions), config.FIGURES / "compare_all.png", annotate=False)
+    for horizon in FORECAST_HORIZONS:
+        plot_forecast_week(week, target_times, actual, predictions, horizon,
+                           config.FIGURES / f"compare_all_forecast_{horizon}h.png")
+    plot_forecast_scatter(actual, predictions[best], best, config.FIGURES / "compare_all_scatter.png")
 
 
 def window_runs(name: str, path: Path = DEFAULT_RESULTS_PATH) -> pd.DataFrame:
@@ -328,3 +447,4 @@ def main(path: Path = DEFAULT_RESULTS_PATH) -> None:
             window(name, path)
         if ((df["model"] == name) & (df["experiment"] == "ablation")).any():
             ablation(name, path)
+    compare_all(path)

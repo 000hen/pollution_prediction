@@ -189,7 +189,7 @@ uv run python -m src tune     --model mlp                    # 依 config.SEARCH
 uv run python -m src window   --model mlp                    # #8：W = 6 / 12 / 24
 uv run python -m src ablation --model gru                    # #18：特徵消融，三個種子
 uv run python -m src benchmark                               # #17：LSTM 與 GRU 同機計時
-uv run python -m src plots                                   # 依 results.csv 重產比較表與圖
+uv run python -m src plots                                   # 依 results.csv 與 HF 最佳權重重產比較表與圖
 ```
 
 - 共用參數：`--window --features --seed --split`；超參數：`--layers --hidden --dropout --lr --batch-size --epochs --patience --no-residual`；`--fake` 用假資料測試流程、不寫入 `results.csv`。

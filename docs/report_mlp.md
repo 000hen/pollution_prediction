@@ -1,4 +1,4 @@
-# 報告草稿：Baseline 與 MLP 部分（#9、#10、#11、#12）
+# 報告草稿：Baseline 與 MLP 部分（#8、#9、#10、#11、#12）
 
 > 供 #20 併入根目錄 `report.md` 的「方法」「實驗設計與結果」「討論與限制」。
 
@@ -77,13 +77,13 @@ $$
 
 選定 1 層、64 個神經元、dropout 0.4、學習率 0.0001。前幾名的差距只有約 0.02–0.05，和換種子造成的變動差不多大，所以不能說 64 明顯優於 32 或 128。
 
-![MLP loss 曲線](../results/figures/mlp_loss.png)
+![MLP loss 曲線](../results/figures/loss_mlp.png)
 
 最終模型（種子 42）在第 107 個 epoch 的 val loss 最低，第 117 個 epoch 停止。後段 train loss 繼續下降、val loss 幾乎持平，代表繼續訓練已沒有幫助。
 
 ## 結果：MLP 與 baseline 的比較
 
-test 集 RMSE，MLP 為種子 42（MAE、R² 的完整表格見 `results/figures/mlp_vs_baseline.md`）：
+test 集 RMSE，MLP 為種子 42（MAE、R² 的完整表格見 `results/figures/compare_baseline_mlp.md`）：
 
 | 方法 | 1h | 2h | 3h | 4h | 5h | 6h | 平均 |
 |---|---|---|---|---|---|---|---|
@@ -94,11 +94,31 @@ test 集 RMSE，MLP 為種子 42（MAE、R² 的完整表格見 `results/figures
 | **MLP** | **3.012** | **3.616** | **4.022** | **4.336** | **4.586** | **4.782** | **4.059** |
 | MLP 相對 Persistence | -7.6% | -10.0% | -11.0% | -11.5% | -11.9% | -12.5% | -11.0% |
 
-![MLP 與 baseline 的 test RMSE](../results/figures/mlp_vs_baseline.png)
+![MLP 與 baseline 的 test RMSE](../results/figures/compare_baseline_mlp.png)
 
 1. 依 val 選出的最佳 baseline 是 Persistence（val 平均 RMSE 5.878，移動平均 3h 為 5.968）。MLP 在 test 的平均 RMSE 比它低約 11%，也比 test 上最好的移動平均 3h 低約 9.5%。
 2. MLP 在每個時距都優於所有 baseline，而且預測越遠，相對 Persistence 的改善越大（1 小時 7.6%，6 小時 12.5%）。
 3. 所有方法的誤差都隨時距增加；MLP 的 R² 從 1 小時的 0.793 降到 6 小時的 0.479。
+
+## 實驗：MLP 輸入視窗比較
+
+固定上面選定的設定，只改輸入視窗長度 $W$。視窗的比較以 val 為準，每個視窗用種子 42、43、44 各訓練一次；test 只用種子 42 各評估一次，僅供參考，沒有用來選擇視窗。1–6 小時平均 RMSE（各時距見 `results/figures/window_mlp.md`）：
+
+| 視窗 | 參數量 | val 三種子平均 | val 最小–最大 | test（種子 42） |
+|---|---|---|---|---|
+| **W=6** | 4,678 | **5.178** | 5.176–5.179 | 3.957 |
+| W=12 | 8,902 | 5.211 | 5.188–5.225 | 3.946 |
+| W=24（最終模型） | 17,350 | 5.305 | 5.296–5.312 | 4.059 |
+
+![MLP 不同輸入視窗的 RMSE](../results/figures/window_mlp.png)
+
+1. 依 val，W=6 最好，平均 RMSE 比 W=24 低約 2.4%，W=12 低約 1.8%。三個視窗的種子範圍沒有重疊，但差距不大。
+2. val 的 1–6 小時每個時距，W=6 與 W=12 都優於 W=24，所以加長視窗沒有讓 MLP 預測得更準。
+3. test 上 W=6 與 W=12 同樣優於 W=24，但兩者的順序和 val 相反，差距只有 0.011，而且只有一個種子，不能據此判斷 6 和 12 小時何者較好。
+
+可能的原因是 MLP 把整個視窗攤平，視窗越長，輸入維度與參數越多，較早的資料帶來的雜訊可能多於有用的資訊。這點沒有另外驗證。
+
+最終模型仍採用 W=24，因為這是全組共同的預設視窗，各模型要在相同的輸入長度下比較，而且最終模型的 test 已經評估過，不再更換設定。
 
 ## 討論與限制
 
@@ -106,6 +126,7 @@ test 集 RMSE，MLP 為種子 42（MAE、R² 的完整表格見 `results/figures
 - **高濃度會低估。** 實際值 ≥ 23 μg/m³（train 目標值的第 90 百分位）時，MLP 在 test 平均低估 6.9 μg/m³；所有樣本合計的平均誤差則接近 0（+0.2）。
 - **搜尋範圍有限。** 選中的學習率 0.0001 與 dropout 0.4 都在搜尋範圍的邊界，更好的設定可能在範圍外。
 - **test 評估過兩次。** 第一版訓練時打散批次（32 個神經元，test 平均 RMSE 4.026）。為了與 LSTM、GRU 條件一致，改成依時間順序後重新調參，並再評估一次（4.059）。兩次的設定都只依 val 選擇，本報告採用第二次。
+- **最終模型的視窗不是 MLP 的最佳視窗。** 依 val，W=6 比最終採用的 W=24 低約 2.4%，因此本報告的 MLP 成績可能略低於它能達到的水準。視窗比較沿用在 W=24 下調好的設定，沒有為 W=6、12 重新調參；各視窗的樣本數也略有不同，因為視窗越短，因缺值被跳過的樣本越少。
 - **test 只用一個種子。** 三個種子的複驗只在 val 上進行，test 結果不含訓練隨機性造成的差異。
 - **與 LSTM、GRU 的訓練上限不同。** MLP 最多 300 個 epochs、patience 10；LSTM、GRU 最多 15 個 epochs、patience 5。比較模型時需註明。
 - **範圍有限。** 只用板橋站，test 期間只有約五個半月，其他測站或季節的表現未知。
@@ -116,8 +137,8 @@ test 集 RMSE，MLP 為種子 42（MAE、R² 的完整表格見 `results/figures
 
 ## 貢獻（#20 彙整用）
 
-411342052：baseline（#9）、MLP 模型與訓練流程（#10）、調參（#11）、與 baseline 的比較（#12）。
+411342052：baseline（#9）、MLP 模型與訓練流程（#10）、調參（#11）、與 baseline 的比較（#12）、MLP 的輸入視窗比較（#8；最初的比較腳本改寫自 Yuuri0906 的 LSTM 版本）。
 
 ## AI 使用聲明（#20 彙整用）
 
-Baseline 與 MLP 部分的程式、測試、圖表與本段草稿由 Claude Code（Claude Opus 5.5）協助撰寫，各次提示與人工判斷記錄在對應 commit 的 `AI-*` 與 `Human-Judgment` 欄位。
+Baseline 與 MLP 部分的程式、測試、圖表與本段草稿由 Claude Code（Claude Opus 5.5、5.6）協助撰寫，各次提示與人工判斷記錄在對應 commit 的 `AI-*` 與 `Human-Judgment` 欄位。

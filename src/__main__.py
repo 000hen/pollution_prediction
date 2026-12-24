@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     benchmark = commands.add_parser("benchmark", help="time LSTM and GRU on the same CPU")
     benchmark.add_argument("--threads", type=int, default=2)
-    commands.add_parser("plots", help="regenerate figures that only need results.csv")
+    commands.add_parser("plots", help="regenerate comparison figures from results and final checkpoints")
     return parser
 
 

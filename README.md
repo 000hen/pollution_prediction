@@ -53,16 +53,21 @@ pollution_prediction/
 │   ├── lstm/
 │   └── gru/
 ├── src/
+│   ├── __main__.py          # 所有實驗的唯一入口：python -m src <指令> --model <名稱>（Issue #36）
+│   ├── config.py            # 各模型最終設定、調參範圍與輸出路徑
 │   ├── download.py          # 下載與檢查 AQX_P_15 原始月檔（Issue #3）
 │   ├── preprocess.py        # 逐小時寬表與異常／缺值清洗（Issue #4、#5）
 │   ├── dataset.py           # 滑動視窗、時間切分與正規化載入器（Issue #6）
-│   ├── evaluate.py          # 共用評估與結果紀錄（Issue #2）
+│   ├── training.py          # 所有模型共用的訓練迴圈
+│   ├── experiments.py       # train / tune / window / ablation / benchmark
+│   ├── plots.py             # 比較表與圖表
+│   ├── evaluate.py          # 共用評估、結果紀錄與讀取（Issue #2）
 │   ├── hub.py               # Hugging Face 資料與模型同步（Issue #23）
-│   └── models/              # 各模型程式（baseline / mlp / lstm / gru）
+│   └── models/              # 各模型程式（baseline / mlp / lstm / gru），MODELS 依名稱取模型
 ├── results/
 │   ├── results.csv          # 所有實驗結果總表
-│   ├── figures/             # EDA 與模型比較圖表
-│   └── checkpoints/         # 訓練暫存權重（不進 git）
+│   ├── figures/             # <實驗>_<模型>.png 與同名 .md 表格
+│   └── checkpoints/         # <模型>/<run>/ 暫存權重（不進 git）
 ├── tests/                   # 單元測試
 ├── AGENTS.md                # AI Agent 與開發規範
 └── README.md
@@ -172,20 +177,21 @@ uv run pytest
    uv run python -m src.dataset summary
    ```
 
-### GRU 訓練與調參（Issue #16）
+### 實驗指令（Issue #36）
 
-GRU 的最後時間步讀出層與殘差預測沿用 [LSTM PR #25](https://github.com/000hen/pollution_prediction/pull/25) 的設計，循環層改為 `torch.nn.GRU`。
+所有模型共用同一個入口，用 `--model` 選模型（`persistence`、`moving_avg`、`mlp`、`lstm`、`gru`），未指定的超參數使用 `src/config.py` 的最終設定：
 
 ```bash
-# 用預設設定做驗證，資料缺少時會由 src/hub.py 從 Hugging Face 下載
-uv run python -m src.train_gru
-
-# 先用第一組學習率和批次大小篩選架構，再搜尋入選架構的學習率和批次大小
-uv run python -m src.train_gru --site 板橋 --hidden 32 64 128 --layers 1 2 \
-  --lr 0.001 0.0003 --dropout 0 0.2 --batch-size 64 128 \
-  --epochs 15 --patience 5 --staged-search --test
+uv run python -m src train    --model lstm --split val       # 訓練一次並記錄 val
+uv run python -m src train    --model lstm --split test      # 最終 test 評估（只跑一次），權重存到 models/lstm/
+uv run python -m src train    --model moving_avg --n 3 --split test
+uv run python -m src tune     --model mlp                    # 依 config.SEARCH 調參，只看 val，已記錄的組合會跳過
+uv run python -m src window   --model mlp                    # #8：W = 6 / 12 / 24
+uv run python -m src ablation --model gru                    # #18：特徵消融，三個種子
+uv run python -m src benchmark                               # #17：LSTM 與 GRU 同機計時
+uv run python -m src plots                                   # 依 results.csv 與 HF 最佳權重重產比較表與圖
 ```
 
-每組以驗證 MSE 選擇 checkpoint，並以還原至 `μg/m³` 的驗證集六時距平均 RMSE 排序。單層 GRU 的層間 dropout 固定為 0。
-每組驗證結果都會附加至 `results/results.csv`，並標為 `split=val`。加上 `--test` 時，只評估入選模型的測試集表現一次，結果標為 `split=test`，模型存到 `models/gru/`。
-正式模型可用 `uv run python -m src.hub push-model gru` 上傳。
+- 共用參數：`--window --features --seed --split`；超參數：`--layers --hidden --dropout --lr --batch-size --epochs --patience --no-residual`；`--fake` 用假資料測試流程、不寫入 `results.csv`。
+- `results.csv` 只追加、不改既有列。note 為 `key=value` 以 `;` 分隔，`seed=` 在最前、`split=` 在最後，消融等實驗另加 `experiment=`。讀取一律用 `src.evaluate.read_results()`。
+- 只有最終設定（W=24、全部特徵、種子 42）的 test 評估會寫入 `models/<model>/`，可用 `uv run python -m src.hub push-model <model>` 上傳。

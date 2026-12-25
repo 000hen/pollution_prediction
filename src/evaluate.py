@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 NUM_HORIZONS = 6
 DEFAULT_RESULTS_PATH = Path("results/results.csv")
@@ -184,3 +185,30 @@ def format_metrics(metrics: dict[str, Any]) -> str:
         f"{'avg':>7} | {avg['mae']:7.4f} | {avg['rmse']:7.4f} | {avg['r2']:7.4f}"
     )
     return "\n".join(lines)
+
+
+def format_note(seed: int, params: dict[str, Any], split: str, experiment: str | None = None) -> str:
+    """``seed=…;<settings>;[experiment=…;]split=…`` as written by every trained model."""
+    parts = [
+        f"seed={seed}", f"layers={params['layers']}", f"hidden={params['hidden']}",
+        f"dropout={params['dropout']}", f"residual={params['residual']}",
+        f"lr={params['lr']}", f"batch={params['batch_size']}",
+    ]
+    if experiment:
+        parts.append(f"experiment={experiment}")
+    return ";".join([*parts, f"split={split}"])
+
+
+def read_results(csv_path: str | Path = DEFAULT_RESULTS_PATH) -> pd.DataFrame:
+    """Read the results CSV and split each note into ``seed``, ``split``, ``experiment`` and ``config``."""
+    df = pd.read_csv(csv_path, dtype={"horizon": str, "note": str}, keep_default_na=False)
+    fields = df["note"].map(lambda note: dict(item.split("=", 1) for item in note.split(";") if "=" in item))
+    df["seed"] = fields.map(lambda f: int(f["seed"]) if "seed" in f else None).astype("Int64")
+    df["split"] = fields.map(lambda f: f.get("split"))
+    df["experiment"] = fields.map(lambda f: f.get("experiment"))
+    df["config"] = df["note"].map(
+        lambda note: ";".join(
+            item for item in note.split(";") if not item.startswith(("seed=", "split=", "experiment="))
+        )
+    )
+    return df

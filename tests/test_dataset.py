@@ -14,6 +14,7 @@ from src.dataset import (
     inverse_transform_pm25,
     load_dataset,
     load_scaler,
+    load_test_windows,
     resolve_feature_columns,
     summarize_windows,
 )
@@ -114,6 +115,22 @@ def test_windows_overlapping_long_gap_are_skipped(tmp_path: Path) -> None:
     assert X_tr.shape[0] == 129 - 15
     assert np.isfinite(X_tr).all()
     assert np.isfinite(y_tr).all()
+
+
+def test_test_window_times_stay_aligned_after_missing_hours(tmp_path: Path) -> None:
+    path = _write_clean_csv(tmp_path, num_hours=300, inject_long_gap_at=273)
+    _, _, _, _, expected_x, expected_y = load_dataset(
+        window=6, data_dir=tmp_path, auto_pull=False, save_fitted_scaler=False,
+    )
+    x, y, times, scaler = load_test_windows(window=6, data_dir=tmp_path, auto_pull=False)
+    np.testing.assert_array_equal(x, expected_x)
+    np.testing.assert_array_equal(y, expected_y)
+    assert times.shape == y.shape
+    assert (np.diff(times[:, 0]) > np.timedelta64(1, "h")).any()
+    data = pd.read_csv(path, parse_dates=["time"], index_col="time")
+    observed = np.asarray(data.loc[times.ravel(), "PM2.5"]).reshape(y.shape)
+    np.testing.assert_allclose(inverse_transform_pm25(y, scaler), observed, atol=1e-4)
+    assert not (tmp_path / "processed" / SCALER_FILENAME).exists()
 
 
 def test_feature_presets_and_drop_features(tmp_path: Path) -> None:

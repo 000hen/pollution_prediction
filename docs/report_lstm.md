@@ -1,7 +1,7 @@
 # 報告草稿：LSTM 部分（#13、#14、#15，#8 的 LSTM 部分）
 
 > 供 #20 併入根目錄 `report.md` 的「方法」「實驗設計與結果」「討論與限制」。
-> MLP 的數字來自 `feat/mlp-results`（批次改為時間順序後重新調參與訓練，PR #28）。
+> MLP 的數字取自 `results/results.csv` 的正式結果（批次改為時間順序後重新調參與訓練），MLP 的方法與調參見 `docs/report_mlp.md`。
 
 ## 方法：LSTM
 
@@ -61,11 +61,11 @@ $$
 | 0.001 | 5.366 | **5.343** |
 | 0.0003 | 5.515 | 5.451 |
 
-選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/lstm_loss.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重。
+選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/loss_lstm.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重。
 
 ## 結果：LSTM 與 MLP、baseline 的比較
 
-test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
+test 集 RMSE，種子 42（MAE、R² 見 `results/figures/compare_mlp_lstm.md`）：
 
 | 方法 | 1h | 2h | 3h | 4h | 5h | 6h | 平均 |
 |---|---|---|---|---|---|---|---|
@@ -74,7 +74,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 | MLP | 3.012 | 3.616 | 4.022 | 4.336 | 4.586 | 4.782 | 4.059 |
 | LSTM | 2.969 | 3.571 | 3.964 | 4.257 | 4.473 | 4.660 | 3.982 |
 
-![各時距的 test RMSE](../results/figures/lstm_vs_mlp.png)
+![各時距的 test RMSE](../results/figures/compare_mlp_lstm.png)
 
 同一設定在 val 集以種子 42、43、44 訓練的平均 RMSE：
 
@@ -91,7 +91,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 
 ## 實驗：輸入視窗長度（#8，LSTM 部分）
 
-固定上述最終設定，只把視窗改成 $W=6$、$12$，與 $W=24$ 比較。每個視窗在 val 上跑種子 42、43、44，再以種子 42 在 test 評估一次（`src/window_lstm.py`；完整表格見 `results/figures/lstm_window.md`）。1–6 小時平均 RMSE：
+固定上述最終設定，只把視窗改成 $W=6$、$12$，與 $W=24$ 比較。每個視窗在 val 上跑種子 42、43、44，再以種子 42 在 test 評估一次（`python -m src window --model lstm`；完整表格見 `results/figures/window_lstm.md`）。視窗的比較以 val 為準，test 只供參考，沒有用來選擇視窗。1–6 小時平均 RMSE：
 
 | 視窗 | val（三種子平均） | val 最小–最大 | test（種子 42） |
 |---|---|---|---|
@@ -99,7 +99,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 | $W=12$ | 5.245 | 5.223–5.270 | 4.017 |
 | $W=24$ | 5.337 | 5.333–5.343 | 3.982 |
 
-![LSTM 不同視窗的各時距 RMSE](../results/figures/lstm_window.png)
+![LSTM 不同視窗的各時距 RMSE](../results/figures/window_lstm.png)
 
 1. 在 val 上，短視窗比 $W=24$ 好約 1.8%，且 1–6 小時每個時距都是如此；$W=6$ 與 $W=12$ 的差距（0.003）遠小於種子間的波動（最小到最大差 0.05–0.08），可視為相同。
 2. test 上 $W=6$ 仍最好（比 $W=24$ 低約 0.9%），但 $W=12$ 反而比 $W=24$ 差，只用一個種子，排序不穩定。
@@ -110,7 +110,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 ## 討論與限制
 
 - **殘差預測的取捨。** 關閉殘差時 val 平均 RMSE 反而低約 0.9%，優勢出現在 2–6 小時；1 小時則是有殘差較好（3.611 對 3.692）。距離越遠，「現在的值」參考價值越低，這可能是原因，但沒有另外驗證。最終模型保留殘差，是因為 GRU 與 MLP 都採用同樣結構，而且 test 已評估過，不再依結果更換設定。
-- **高濃度仍會低估。** val 中實際值 ≥ 23 μg/m³（train 目標值的第 90 百分位）的時段，LSTM 平均低估約 4.7 μg/m³，關閉殘差為 4.9，差異不大。模擬資料中殘差帶來的大幅改善，在真實資料上沒有重現。test 集用最終模型檢查（`src/high_pm25_lstm.py`，結果見 `results/figures/lstm_high_pm25.md`），依實際值分級（門檻只用 train 目標值計算）：
+- **高濃度仍會低估。** val 中實際值 ≥ 23 μg/m³（train 目標值的第 90 百分位）的時段，LSTM 平均低估約 4.7 μg/m³，關閉殘差為 4.9，差異不大。模擬資料中殘差帶來的大幅改善，在真實資料上沒有重現。test 集用最終模型檢查（`src/plots.py` 的 `high_pm25`，結果見 `results/figures/high_pm25_lstm.md`），依實際值分級（門檻只用 train 目標值計算）：
 
   | 實際值分級 | 樣本數 | 1h LSTM 偏差 | 1h Persistence 偏差 | 6h LSTM 偏差 | 6h Persistence 偏差 |
   |---|---|---|---|---|---|
@@ -120,7 +120,7 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/lstm_vs_mlp.md`）：
 
   LSTM 在低濃度高估、高濃度低估，而且時距越遠越明顯：6 小時後在 P90–P99 平均低估約 9 μg/m³，偏差比 persistence 還大，但 RMSE 相近（11.01 對 11.14）。這是 MSE 損失下預測往平均值收縮的典型現象，對空品預警而言最需要準確的高污染時段反而誤差最大。test 期間（7–12 月）高濃度樣本少，≥ P99 只有 1 筆，也沒有超過 train 最大值（195 μg/m³）的樣本，所以無法檢驗模型在極端事件上的外推能力。
 
-  ![test 集實際值與預測值](../results/figures/lstm_high_pm25.png)
+  ![test 集實際值與預測值](../results/figures/high_pm25_lstm.png)
 
 - **種子數有限。** 調參只用種子 42，部分設定的差距小於 0.01；test 也只用一個種子，重抽樣區間只反映 test 樣本的波動，不含訓練種子的差異。計算區間用的 MLP 是以相同設定重新訓練的（test 平均 RMSE 4.063 與 4.070，正式結果為 4.059），因此是近似值。
 - **MLP 的 test 評估過兩次。** 第一版 MLP 訓練時打散批次（test 平均 RMSE 4.026），為了與 LSTM、GRU 條件一致，改成時間順序後重新調參並再次評估。兩次的設定都只依 val 選擇。

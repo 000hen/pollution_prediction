@@ -15,6 +15,9 @@ wheels/
 /models/
 /results/checkpoints/
 
+# Final report (contains names and student IDs)
+/report/
+
 # Cloudflare Worker UI
 /ui/src/models.npz
 /ui/python_modules/

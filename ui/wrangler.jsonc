@@ -6,8 +6,9 @@
   "compatibility_date": "2026-09-07",
   "compatibility_flags": ["python_workers"],
   "rules": [{ "type": "Data", "globs": ["**/*.npz"], "fallthrough": true }],
+  "routes": [{ "pattern": "pm25.muisnow.dev", "custom_domain": true }],
   "assets": { "directory": "public" },
-  "kv_namespaces": [{ "binding": "STATE" }],
+  "kv_namespaces": [{ "binding": "STATE", "id": "a515841874a64943a8fd3e96195e70c4" }],
   "ratelimits": [
     { "name": "RATE_LIMITER", "namespace_id": "2501", "simple": { "limit": 30, "period": 60 } }
   ],

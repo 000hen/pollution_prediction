@@ -199,6 +199,8 @@ uv run python -m src plots                                   # 依 results.csv �
 
 ### 即時預測網頁（`ui/`）
 
+**<https://pm25.muisnow.dev>**
+
 Cloudflare Python Worker，以最終的 MLP、LSTM、GRU 同時預測板橋站未來 1–6 小時 PM2.5：
 
 - **排程**：每小時 20、50 分抓取環境部 `aqx_p_432`（污染物、風）與中央氣象署 `O-A0001-001` 板橋站 `C0AJ80`（溫度、濕度），連同預測結果寫入 KV。即時 API 只提供當下一小時，因此**首次部署後需累積 24 小時才會開始預測**。

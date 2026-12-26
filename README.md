@@ -2,7 +2,7 @@
 
 用環境部板橋站 2023–2025 年的逐小時資料，以過去 24 小時的空氣品質與氣象觀測預測未來 1–6 小時的 PM2.5，並比較 MLP、LSTM、GRU。
 
-**線上展示：<https://pm25.muisnow.dev>**
+**線上展示：<https://pm25.muisnow.dev>** · [資料集](https://huggingface.co/datasets/pollutepredictiontw/pm25-dataset) · [模型權重](https://huggingface.co/pollutepredictiontw/pm25-models)
 
 ## 結果
 
@@ -23,7 +23,7 @@
 
 | 組員 | 分工 |
 |---|---|
-| [000hen](https://github.com/000hen) | 專案架構、結果審查、介面製作、部署、repo 管理、專題構想 |
+| [000hen](https://github.com/000hen) | 專案架構、資料清洗與上傳、結果審查、介面製作、部署、repo 管理、專題構想 |
 | [YSW0630](https://github.com/YSW0630) | GRU 模型設計、專題構想 |
 | [411342052](https://github.com/411342052) | MLP 模型設計、專題構想 |
 | [Yuuri0906](https://github.com/Yuuri0906) | LSTM 模型設計、專題構想 |
@@ -35,7 +35,6 @@
 ```bash
 uv sync
 uv run pytest
-uv run hf auth login                       # 或設定環境變數 HF_TOKEN
 uv run python -m src.hub pull-data
 uv run python -m src.hub pull-model gru    # 或 mlp、lstm
 ```

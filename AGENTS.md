@@ -71,11 +71,11 @@
 - **存放分工**：
   - GitHub repo 只放程式碼、小型結果（`results/results.csv`、`results/figures/`）。
   - 資料集（`data/`）與模型權重（`models/`）統一存於 Hugging Face（`data/` 與 `models/` 皆已加入 `.gitignore`，**嚴禁將資料檔、模型權重或 `HF_TOKEN` commit 進 git**）。
-  - Dataset repo（`<org>/pm25-dataset`）：`raw/`、`processed/`（`<站點>_hourly.csv`、`<站點>_clean.csv`、`scaler.pkl`）。
-  - Model repo（`<org>/pm25-models`）：`mlp/`、`lstm/`、`gru/`（最佳權重與 `config.json`）。
-  - 兩個 HF repo 先設為 **Private**，繳交時與 GitHub repo 一同改為 **Public**。
+  - Dataset repo（[`pollutepredictiontw/pm25-dataset`](https://huggingface.co/datasets/pollutepredictiontw/pm25-dataset)）：`processed/`（`train`／`val`／`test.parquet`、`<站點>_clean.parquet`、`scaler.pkl`）。
+  - Model repo（[`pollutepredictiontw/pm25-models`](https://huggingface.co/pollutepredictiontw/pm25-models)）：`mlp/`、`lstm/`、`gru/`（最佳權重與 `config.json`）。
+  - 兩個 HF repo 皆為 **Public**，不可上傳金鑰或個資。
 - **單一存取入口**：所有 HF 上傳／下載操作**一律透過 `src/hub.py`**，其他程式不可直接呼叫 `huggingface_hub`。
-- **認證方式**：使用 `hf auth login` 或環境變數 `HF_TOKEN`，程式碼內不可硬寫或自行處理 token。
+- **認證方式**：下載不需登入；上傳使用 `hf auth login` 或環境變數 `HF_TOKEN`，程式碼內不可硬寫或自行處理 token。
 
 ---
 

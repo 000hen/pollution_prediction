@@ -93,7 +93,10 @@ def test_long_gap_or_short_history_gives_no_forecast(bundle):
 def test_forecast_starts_from_latest_hour_with_both_sources(bundle):
     history = to_history(make_table(WINDOW))
     history["2026-01-02T00:00"] = {"PM2.5": 12.0}
-    assert forecast.build_payload(bundle, history)["times"][0] == "2026-01-02T00:00"
+    payload = forecast.build_payload(bundle, history)
+    assert payload["times"][0] == "2026-01-02T00:00"
+    assert payload["observations"][-1]["time"] == "2026-01-01T23:00"
+    assert len(payload["observations"]) == WINDOW
 
 
 def test_parsers_merge_into_one_hour_and_drop_invalid_values():

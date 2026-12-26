@@ -186,11 +186,12 @@ def build_payload(bundle: Arrays, history: History) -> dict[str, Any]:
     features = bundle["features"].tolist()
     window = int(bundle["window"])
     complete = [hour for hour, row in history.items() if row.keys() >= VALID_RANGES.keys()]
+    observations = [{"time": hour, **row} for hour, row in history.items()]
     payload: dict[str, Any] = {
         "site": SITE,
         "window": window,
         "ready_hours": 0,
-        "observations": [{"time": hour, **row} for hour, row in history.items()][-window:],
+        "observations": observations[-window:],
         "times": [],
         "forecasts": [],
     }
@@ -204,6 +205,7 @@ def build_payload(bundle: Arrays, history: History) -> dict[str, Any]:
     if missing.size:
         return payload
 
+    payload["observations"] = [row for row in observations if row["time"] <= complete[-1]][-window:]
     payload["times"] = [
         (issued + timedelta(hours=ahead)).strftime(TIME_FORMAT) for ahead in range(1, HORIZONS + 1)
     ]

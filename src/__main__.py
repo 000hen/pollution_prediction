@@ -8,13 +8,14 @@
     uv run python -m src ablation --model gru
     uv run python -m src benchmark
     uv run python -m src plots
+    uv run python -m src export
 """
 
 from __future__ import annotations
 
 import argparse
 
-from src import config, experiments, plots
+from src import config, experiments, export, plots
 
 TRAINABLE = tuple(config.FINAL)
 
@@ -50,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark = commands.add_parser("benchmark", help="time LSTM and GRU on the same CPU")
     benchmark.add_argument("--threads", type=int, default=2)
     commands.add_parser("plots", help="regenerate comparison figures from results and final checkpoints")
+    commands.add_parser("export", help="export the final MLP, LSTM and GRU to ui/ for the Cloudflare Worker")
     return parser
 
 
@@ -62,6 +64,8 @@ def main(argv: list[str] | None = None) -> None:
         experiments.benchmark(args["threads"])
     elif command == "plots":
         plots.main()
+    elif command == "export":
+        export.export_ui_models()
     else:
         getattr(experiments, command)(args["model"])
 

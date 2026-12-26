@@ -14,3 +14,13 @@ wheels/
 /data/
 /models/
 /results/checkpoints/
+
+# Cloudflare Worker UI
+/ui/src/models.npz
+/ui/python_modules/
+/ui/.venv-workers/
+/ui/node_modules/
+.wrangler/
+.dev.vars
+/ui/pylock.toml
+/ui/.uv/

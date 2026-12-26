@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>板橋 PM2.5 預測</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>板橋 PM2.5 預測</h1>
+      <time id="updated"></time>
+    </header>
+
+    <p id="status" role="status">載入中…</p>
+
+    <div id="content" hidden>
+      <dl id="summary"></dl>
+
+      <figure>
+        <figcaption>
+          <span>PM2.5（μg/m³）</span>
+          <span id="legend">
+            <span><i class="key observed"></i>觀測</span>
+            <span id="models" role="radiogroup" aria-label="預測模型"></span>
+            <span id="band-key"><i class="key band"></i>± 測試集 RMSE</span>
+          </span>
+        </figcaption>
+        <div id="chart" tabindex="0" role="img"></div>
+        <div id="tooltip" hidden></div>
+      </figure>
+
+      <details>
+        <summary>數值表</summary>
+        <table>
+          <thead><tr id="columns"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </details>
+    </div>
+
+    <footer>
+      <a href="https://data.moenv.gov.tw/dataset/detail/AQX_P_432">環境部</a>
+      <a href="https://opendata.cwa.gov.tw/dataset/observation/O-A0001-001">中央氣象署</a>
+      <a href="https://github.com/000hen/pollution_prediction">模型</a>
+    </footer>
+  </main>
+</body>
+</html>

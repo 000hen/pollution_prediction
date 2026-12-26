@@ -100,6 +100,7 @@ results/
   results.csv     # 實驗結果總表（只追加）
   figures/        # <實驗>_<模型>.png 與同名 .md
   checkpoints/    # <模型>/<run>/ 暫存權重（不進 git）
+ui/               # 即時預測網頁（Cloudflare Worker），模型由 src export 匯出
 tests/            # test_<模組>.py
 docs/             # report_<部分>.md 草稿，#20 併入 report.md
 ```

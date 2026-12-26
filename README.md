@@ -68,6 +68,7 @@ pollution_prediction/
 │   ├── results.csv          # 所有實驗結果總表
 │   ├── figures/             # <實驗>_<模型>.png 與同名 .md 表格
 │   └── checkpoints/         # <模型>/<run>/ 暫存權重（不進 git）
+├── ui/                      # 即時預測網頁（Cloudflare Worker）
 ├── tests/                   # 單元測試
 ├── AGENTS.md                # AI Agent 與開發規範
 └── README.md
@@ -195,3 +196,26 @@ uv run python -m src plots                                   # 依 results.csv �
 - 共用參數：`--window --features --seed --split`；超參數：`--layers --hidden --dropout --lr --batch-size --epochs --patience --no-residual`；`--fake` 用假資料測試流程、不寫入 `results.csv`。
 - `results.csv` 只追加、不改既有列。note 為 `key=value` 以 `;` 分隔，`seed=` 在最前、`split=` 在最後，消融等實驗另加 `experiment=`。讀取一律用 `src.evaluate.read_results()`。
 - 只有最終設定（W=24、全部特徵、種子 42）的 test 評估會寫入 `models/<model>/`，可用 `uv run python -m src.hub push-model <model>` 上傳。
+
+### 即時預測網頁（`ui/`）
+
+**<https://pm25.muisnow.dev>**
+
+Cloudflare Python Worker，以最終的 MLP、LSTM、GRU 同時預測板橋站未來 1–6 小時 PM2.5：
+
+- **排程**：每小時 20、50 分抓取環境部 `aqx_p_432`（污染物、風）與中央氣象署 `O-A0001-001` 板橋站 `C0AJ80`（溫度、濕度），連同預測結果寫入 KV。即時 API 只提供當下一小時，因此**首次部署後需累積 24 小時才會開始預測**。
+- **請求**：`/api/forecast` 只讀 KV，每個 IP 每分鐘上限約 30 次（依 Cloudflare 節點分開計算）。
+- **推論**：Worker 無法執行 PyTorch，`ui/src/forecast.py` 以 NumPy 重現前處理與三個模型，`tests/test_ui.py` 檢查與訓練流程一致。
+
+```bash
+uv run python -m src export     # 由 HF 權重與 scaler 產生 ui/src/models.npz（不進 git）
+cd ui                           # 並建立 ui/.dev.vars，填入 MOENV_API_KEY=... 與 CWA_API_KEY=...
+uv run pywrangler dev           # 本機執行；排程不會自動觸發，需開啟 /cdn-cgi/local/scheduled
+uv run pywrangler deploy --secrets-file .dev.vars
+```
+
+Windows 上若專案與使用者資料夾在不同磁碟機，執行前需讓 uv 使用專案所在的磁碟機：
+
+```powershell
+$env:UV_PYTHON_INSTALL_DIR = "$PWD\.uv\python"; $env:UV_CACHE_DIR = "$PWD\.uv\cache"
+```

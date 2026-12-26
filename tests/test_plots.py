@@ -109,3 +109,43 @@ def test_ablation_pairs_each_seed_with_its_control(tmp_path, monkeypatch):
     plots.ablation("gru", path)
     text = Path("results/figures/ablation_gru.md").read_text(encoding="utf-8")
     assert "| 移除濕度 | 1.3000 | 2.3000 | 3.3000 | 2.3000 | +0.3000 |" in text
+
+
+def test_bias_by_level_groups_by_actual_value():
+    edges = np.array([10.0, 20.0, 30.0])
+    actual = np.array([5.0, 15.0, 25.0, 25.0])[:, None].repeat(6, axis=1)
+    forecast = actual + np.array([1.0, 0.0, -2.0, -4.0])[:, None]
+
+    table = plots.bias_by_level(actual, {"LSTM": forecast, "Persistence": actual}, edges, horizon=6)
+
+    assert list(table.index) == ["< P50", "P50–P90", "P90–P99", "≥ P99"]
+    assert table["n"].tolist() == [1, 1, 2, 0]
+    assert table.loc["P90–P99", "LSTM bias"] == -3.0
+    assert np.isclose(table.loc["P90–P99", "LSTM rmse"], np.sqrt(10.0))
+    assert table.loc["P90–P99", "Persistence bias"] == 0.0
+
+
+def test_high_pm25_levels_come_from_train_only(tmp_path, monkeypatch):
+    class LastHour:
+        @classmethod
+        def load(cls, _):
+            return cls()
+
+        def predict(self, x):
+            return x[:, -1, :1].repeat(6, axis=1)
+
+    monkeypatch.chdir(tmp_path)
+    y_train = np.arange(1, 101, dtype=float)[:, None].repeat(6, axis=1)
+    y_test = np.linspace(1, 150, 60)[:, None].repeat(6, axis=1)
+    x_test = (y_test[:, :1] - 2)[:, None, :].repeat(24, axis=1)
+    monkeypatch.setattr(plots, "load_test_windows", lambda **_: (x_test, y_test, None, None))
+    monkeypatch.setattr(plots, "load_dataset", lambda *_, **__: (None, y_train))
+    monkeypatch.setattr(plots, "inverse_transform_pm25", lambda y, _: y)
+    monkeypatch.setattr(plots, "pull_model", lambda *_, **__: "unused")
+    monkeypatch.setitem(plots.MODELS, "lstm", LastHour)
+
+    plots.high_pm25("lstm")
+    text = Path("results/figures/high_pm25_lstm.md").read_text(encoding="utf-8")
+    assert "P50 = 50.5、P90 = 90.1、P99 = 99.0" in text
+    assert "-2.00 | -2.00 | 2.00 | 2.00" in text
+    assert Path("results/figures/high_pm25_lstm.png").stat().st_size > 0

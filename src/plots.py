@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from src import config
-from src.dataset import DEFAULT_SITE, DEFAULT_WINDOW, inverse_transform_pm25, load_test_windows
+from src.dataset import DEFAULT_SITE, DEFAULT_WINDOW, inverse_transform_pm25, load_dataset, load_test_windows
 from src.evaluate import DEFAULT_RESULTS_PATH, evaluate, format_note, read_results
 from src.hub import pull_model
 from src.models import MODELS
@@ -28,6 +28,7 @@ BASELINES = ("persistence", "moving_avg")
 COLORS = {"Persistence": "#f47230", "MLP": "#257de0", "LSTM": "#8e44ad", "GRU": "#AB4C24"}
 FORECAST_HORIZONS = (1, 6)
 WEEK_HOURS = 7 * 24
+LEVEL_PERCENTILES = (50, 90, 99)
 
 
 def load(models: tuple[str, ...], path: Path = DEFAULT_RESULTS_PATH) -> pd.DataFrame:
@@ -272,7 +273,7 @@ def plot_forecast_week(week, target_times, actual, predictions, horizon: int, pa
     plt.close(fig)
 
 
-def plot_forecast_scatter(actual, forecast, best: str, path: Path) -> None:
+def plot_forecast_scatter(actual, forecast, best: str, path: Path, threshold: float | None = None) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(8.2, 4.05), layout="constrained", sharex=True, sharey=True)
     columns = [horizon - 1 for horizon in FORECAST_HORIZONS]
     low = min(0.0, actual[:, columns].min(), forecast[:, columns].min())
@@ -281,6 +282,9 @@ def plot_forecast_scatter(actual, forecast, best: str, path: Path) -> None:
         ax.scatter(actual[:, horizon - 1], forecast[:, horizon - 1], s=8, alpha=0.15,
                    color=COLORS.get(best, "#00b894"), linewidths=0)
         ax.plot([low, high], [low, high], color="#737579", linestyle="--", linewidth=1)
+        if threshold is not None:
+            ax.axvline(threshold, color="#d63031", linestyle=":", linewidth=1.2, label=f"train P90 = {threshold:.1f}")
+            ax.legend(frameon=False, loc="upper left")
         ax.set(title=f"{horizon}h", xlabel="Observed PM2.5 (μg/m³)", xlim=(low, high), ylim=(low, high))
         ax.set_aspect("equal", adjustable="box")
     axes[0].set_ylabel("Predicted PM2.5 (μg/m³)")
@@ -319,6 +323,75 @@ def compare_all(path: Path = DEFAULT_RESULTS_PATH) -> None:
         plot_forecast_week(week, target_times, actual, predictions, horizon,
                            config.FIGURES / f"compare_all_forecast_{horizon}h.png")
     plot_forecast_scatter(actual, predictions[best], best, config.FIGURES / "compare_all_scatter.png")
+
+
+def level_labels() -> list[str]:
+    names = [f"P{q}" for q in LEVEL_PERCENTILES]
+    return [f"< {names[0]}", *(f"{a}–{b}" for a, b in zip(names, names[1:])), f"≥ {names[-1]}"]
+
+
+def bias_by_level(actual: np.ndarray, forecasts: dict[str, np.ndarray], edges: np.ndarray,
+                  horizon: int) -> pd.DataFrame:
+    """Bias (forecast - actual) and RMSE of each forecast, grouped by the actual value at ``horizon``."""
+    column = horizon - 1
+    level = np.digitize(actual[:, column], edges)
+    rows = {}
+    for i, name in enumerate(level_labels()):
+        true = actual[level == i, column]
+        row = {"n": len(true)}
+        if len(true):
+            row["actual"] = true.mean()
+            for label, forecast in forecasts.items():
+                error = forecast[level == i, column] - true
+                row[f"{label} bias"] = error.mean()
+                row[f"{label} rmse"] = np.sqrt((error ** 2).mean())
+        rows[name] = row
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def high_pm25(name: str) -> None:
+    """Issue #19: bias of the final model on high-PM2.5 test hours, with persistence as reference.
+
+    Level edges use train targets only; nothing is trained, tuned or logged.
+    """
+    x_test, y_test, _, scaler = load_test_windows(site=DEFAULT_SITE)
+    y_train = load_dataset(DEFAULT_WINDOW, site=DEFAULT_SITE, save_fitted_scaler=False)[1]
+    train_target = inverse_transform_pm25(y_train, scaler)
+    actual = inverse_transform_pm25(y_test, scaler)
+    model = MODELS[name].load(pull_model(name, local_dir=str(config.MODELS_DIR)))
+    label = config.LABELS[name]
+    forecasts = {
+        label: inverse_transform_pm25(model.predict(x_test), scaler),
+        "Persistence": MovingAverageForecaster(1).predict(inverse_transform_pm25(x_test[:, :, :1], scaler)),
+    }
+    edges = np.percentile(train_target, LEVEL_PERCENTILES)
+
+    lines = [
+        f"# {label} 在高 PM2.5 時段的表現（test 集）", "",
+        f"最終 {label}（W={DEFAULT_WINDOW}、種子 {config.SEED}）。分級門檻由 train 目標值計算："
+        + "、".join(f"P{q} = {e:.1f}" for q, e in zip(LEVEL_PERCENTILES, edges))
+        + " μg/m³。偏差 = 預測 − 實際，負值代表低估。",
+    ]
+    for horizon in FORECAST_HORIZONS:
+        lines += [
+            "", f"## {horizon} 小時後", "",
+            f"| 實際值分級 | 樣本數 | 平均實際值 | {label} 偏差 | Persistence 偏差 | {label} RMSE | Persistence RMSE |",
+            "|---" * 7 + "|",
+        ]
+        for level, row in bias_by_level(actual, forecasts, edges, horizon).iterrows():
+            cells = ["–"] * 5 if row["n"] == 0 else [
+                f"{row['actual']:.1f}", *(f"{row[f'{k} bias']:+.2f}" for k in forecasts),
+                *(f"{row[f'{k} rmse']:.2f}" for k in forecasts),
+            ]
+            lines.append(f"| {level} | {row['n']:.0f} | " + " | ".join(cells) + " |")
+    train_max = train_target.max()
+    lines += [
+        "", f"test 目標值超過 train 最大值（{train_max:.1f} μg/m³）的樣本："
+        f"{(actual[:, 0] > train_max).sum()} 個（以 1 小時後計）。", "",
+    ]
+    write(f"high_pm25_{name}", "\n".join(lines))
+    plot_forecast_scatter(actual, forecasts[label], label, config.FIGURES / f"high_pm25_{name}.png",
+                          threshold=edges[1])
 
 
 def window_runs(name: str, path: Path = DEFAULT_RESULTS_PATH) -> pd.DataFrame:
@@ -448,3 +521,4 @@ def main(path: Path = DEFAULT_RESULTS_PATH) -> None:
         if ((df["model"] == name) & (df["experiment"] == "ablation")).any():
             ablation(name, path)
     compare_all(path)
+    high_pm25("lstm")

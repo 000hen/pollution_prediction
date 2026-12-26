@@ -1,7 +1,11 @@
-# 報告草稿：LSTM 部分（#13、#14、#15）
+# 報告草稿：LSTM 部分（#13、#14、#15，#8 的 LSTM 部分）
 
 > 供 #20 併入根目錄 `report.md` 的「方法」「實驗設計與結果」「討論與限制」。
-> MLP 的數字來自 `feat/mlp-results`（批次改為時間順序後重新調參與訓練，PR #28）。
+> MLP 的數字取自 `results/results.csv` 的正式結果（批次改為時間順序後重新調參與訓練），MLP 的方法與調參見 `docs/report_mlp.md`。
+
+## 相關研究：LSTM
+
+一般 RNN 在長序列上會遇到梯度消失，難以學到較早的資訊。Hochreiter 與 Schmidhuber（1997）提出 LSTM，以記憶單元 $c_t$ 和閘門控制資訊的寫入與輸出；Gers 等人（2000）再加入遺忘閘，讓模型能清除不再需要的記憶，也就是本專題使用的形式。PM2.5 是逐小時的連續資料，因此適合用來檢驗這種時序結構是否比把視窗攤平的 MLP 有利。
 
 ## 方法：LSTM
 
@@ -36,10 +40,12 @@ $$
 
 損失中沒有另加 L2 懲罰項；正則化來自兩個做法：
 
-- **Dropout**：兩層 LSTM 之間，第一層的輸出以機率 $p=0.2$ 隨機歸零，$\tilde h^{(1)}_t = \frac{m_t}{1-p}\odot h^{(1)}_t$，$m_{t,j}\sim\text{Bernoulli}(1-p)$。
+- **Dropout**：兩層 LSTM 之間，第一層的輸出以機率 $q=0.2$ 隨機歸零，$\tilde h^{(1)}_t = \frac{m_t}{1-q}\odot h^{(1)}_t$，$m_{t,j}\sim\text{Bernoulli}(1-q)$，評估時關閉。只在層與層之間使用、不放在時間步之間，與 Zaremba 等人（2014）的做法相同。
 - **Early stopping**：val loss 連續 5 個 epoch 沒有進步就停止，並還原 val loss 最低時的權重。
 
-最佳化使用 Adam，訓練批次依時間順序排列（`shuffle=False`），與 GRU 相同。
+最佳化使用 Adam（Kingma 與 Ba，2015），最多 15 個 epochs，訓練批次依時間順序排列（`shuffle=False`），與 GRU 相同。
+
+**參數量。** PyTorch 的 LSTM 每個閘門有兩個偏差向量，輸入維度 $d$、隱藏維度 $H=128$ 的一層有 $4\left[(d+H)H+2H\right]$ 個參數：第一層（$d=11$）72,192、第二層（$d=128$）132,096，加上輸出層 $128\times6+6=774$，共 205,062 個。
 
 ## 實驗：LSTM 調參
 
@@ -61,7 +67,9 @@ $$
 | 0.001 | 5.366 | **5.343** |
 | 0.0003 | 5.515 | 5.451 |
 
-選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/loss_lstm.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重。
+選定 2 層、hidden 128、dropout 0.2、lr 0.001、batch 128，共 205,062 個參數。不用 dropout 時，模型越大 val 誤差越高；加上 dropout 後，大模型才有優勢。loss 曲線（`results/figures/loss_lstm.png`）在第 7 個 epoch 後 train 繼續下降、val 回升，是過擬合，因此採用第 7 個 epoch 的權重，第 12 個 epoch 停止。
+
+![LSTM loss 曲線](../results/figures/loss_lstm.png)
 
 ## 結果：LSTM 與 MLP、baseline 的比較
 
@@ -89,18 +97,59 @@ test 集 RMSE，種子 42（MAE、R² 見 `results/figures/compare_mlp_lstm.md`�
 3. val 的方向相反：MLP 的三種子平均比 LSTM 低約 0.6%。兩個資料集結論不一致，所以不能斷定 LSTM 架構較好。
 4. LSTM 的參數約為 MLP（17,350 個）的 12 倍，換來的改善有限。
 
+**與 GRU 的關係。** 四模型的完整比較由 #17、#19 整理。GRU 的 test 平均 RMSE 為 3.9765，只比 LSTM（3.9824）低 0.006 μg/m³（約 0.1%），參數量則是 LSTM 的 5.3%（10,854 個）。兩者各只有一個 test 種子，這個差距不足以分出高下，但可以說在這份資料上，LSTM 較多的參數沒有換來更好的成績。
+
+## 實驗：輸入視窗長度（#8，LSTM 部分）
+
+固定上述最終設定，只把視窗改成 $W=6$、$12$，與 $W=24$ 比較。每個視窗在 val 上跑種子 42、43、44，再以種子 42 在 test 評估一次（`python -m src window --model lstm`；完整表格見 `results/figures/window_lstm.md`）。視窗的比較以 val 為準，test 只供參考，沒有用來選擇視窗。1–6 小時平均 RMSE：
+
+| 視窗 | val（三種子平均） | val 最小–最大 | test（種子 42） |
+|---|---|---|---|
+| $W=6$ | **5.242** | 5.201–5.282 | **3.945** |
+| $W=12$ | 5.245 | 5.223–5.270 | 4.017 |
+| $W=24$ | 5.337 | 5.333–5.343 | 3.982 |
+
+![LSTM 不同視窗的各時距 RMSE](../results/figures/window_lstm.png)
+
+1. 在 val 上，短視窗比 $W=24$ 好約 1.8%，且 1–6 小時每個時距都是如此；$W=6$ 與 $W=12$ 的差距（0.003）遠小於種子間的波動（最小到最大差 0.05–0.08），可視為相同。
+2. test 上 $W=6$ 仍最好（比 $W=24$ 低約 0.9%），但 $W=12$ 反而比 $W=24$ 差，只用一個種子，排序不穩定。
+3. 依 val，LSTM 不需要 24 小時的歷史；更長的視窗沒有帶來可用的資訊，可能只是增加雜訊（原因沒有另外驗證）。train 的 PM2.5 自相關在落後 1、6、12、24 小時分別為 0.90、0.64、0.49、0.34，越早的資料和現在的關係越弱，與這個結果相符，但不能證明因果。
+4. 最終模型沒有因此改成 $W=6$：視窗比較是在 test 評估之後才做的，若依此更換設定，test 就不再是未看過的資料。
+5. 視窗越短，樣本越多（test：$W=6$ 為 3,795 筆，$W=24$ 為 3,615 筆），各視窗的 test 樣本並不完全相同，比較的是近似結果。
+
 ## 討論與限制
 
 - **殘差預測的取捨。** 關閉殘差時 val 平均 RMSE 反而低約 0.9%，優勢出現在 2–6 小時；1 小時則是有殘差較好（3.611 對 3.692）。距離越遠，「現在的值」參考價值越低，這可能是原因，但沒有另外驗證。最終模型保留殘差，是因為 GRU 與 MLP 都採用同樣結構，而且 test 已評估過，不再依結果更換設定。
-- **高濃度仍會低估。** val 中實際值 ≥ 23 μg/m³（train 目標值的第 90 百分位）的時段，LSTM 平均低估約 4.7 μg/m³，關閉殘差為 4.9，差異不大。模擬資料中殘差帶來的大幅改善，在真實資料上沒有重現。
+- **高濃度仍會低估。** val 中實際值 ≥ 23 μg/m³（train 目標值的第 90 百分位）的時段，LSTM 平均低估約 4.7 μg/m³，關閉殘差為 4.9，差異不大。模擬資料中殘差帶來的大幅改善，在真實資料上沒有重現。test 集用最終模型檢查（`src/plots.py` 的 `high_pm25`，結果見 `results/figures/high_pm25_lstm.md`），依實際值分級（門檻只用 train 目標值計算）：
+
+  | 實際值分級 | 樣本數 | 1h LSTM 偏差 | 1h Persistence 偏差 | 6h LSTM 偏差 | 6h Persistence 偏差 |
+  |---|---|---|---|---|---|
+  | < 10（P50） | 2,024 | +0.96 | +0.55 | +2.29 | +1.45 |
+  | 10–23（P50–P90） | 1,412 | −0.77 | −0.51 | −1.60 | −1.19 |
+  | 23–42（P90–P99） | 178 | −3.22 | −2.07 | −9.04 | −6.55 |
+
+  LSTM 在低濃度高估、高濃度低估，而且時距越遠越明顯：6 小時後在 P90–P99 平均低估約 9 μg/m³，偏差比 persistence 還大，但 RMSE 相近（11.01 對 11.14）。這是 MSE 損失下預測往平均值收縮的典型現象，對空品預警而言最需要準確的高污染時段反而誤差最大。test 期間（7–12 月）高濃度樣本少，≥ P99 只有 1 筆，也沒有超過 train 最大值（195 μg/m³）的樣本，所以無法檢驗模型在極端事件上的外推能力。
+
+  ![test 集實際值與預測值](../results/figures/high_pm25_lstm.png)
+
+- **急遽上升幾乎預測不到。** test 中有 150 筆樣本的 PM2.5 在 6 小時後上升 10 μg/m³ 以上，實際平均上升 13.9，LSTM 只預測上升 1.6，而且 150 筆全部低估。下降 10 以上的 151 筆，實際平均下降 12.4，LSTM 預測下降 4.7，也偏保守。MLP 在同樣的樣本上分別預測上升 1.7、下降 5.4（見 `docs/report_mlp.md`），可見 LSTM 的時序結構沒有改善這個問題。可能的原因是 MSE 讓模型在不確定時傾向預測平均值，而且輸入沒有未來的風向或附近污染源的資訊；這些原因沒有另外驗證。
+- **搜尋範圍有限。** 選中的 2 層與 hidden 128 都在搜尋範圍的上限，更好的設定可能在範圍外。學習率與 batch size 只在第一階段選出的架構上比較，沒有搜尋所有組合。
+- **與 MLP 的訓練上限不同。** LSTM、GRU 最多 15 個 epochs、patience 5；MLP 最多 300 個 epochs、patience 10，搜尋組數也不同（MLP 81 組，並以三種子複驗前 5 名）。
 - **種子數有限。** 調參只用種子 42，部分設定的差距小於 0.01；test 也只用一個種子，重抽樣區間只反映 test 樣本的波動，不含訓練種子的差異。計算區間用的 MLP 是以相同設定重新訓練的（test 平均 RMSE 4.063 與 4.070，正式結果為 4.059），因此是近似值。
 - **MLP 的 test 評估過兩次。** 第一版 MLP 訓練時打散批次（test 平均 RMSE 4.026），為了與 LSTM、GRU 條件一致，改成時間順序後重新調參並再次評估。兩次的設定都只依 val 選擇。
 - **範圍有限。** 只用板橋站，test 期間為 2025 年 7 月 20 日至 12 月 31 日，未涵蓋完整的四季，其他測站或冬春季的表現未知。
 
 ## 貢獻（#20 彙整用）
 
-Yuuri0906：LSTM 模型與訓練流程（#13）、調參（#14）、與 MLP 及 baseline 的比較（#15）。
+Yuuri0906：LSTM 模型與訓練流程（#13）、調參（#14）、與 MLP 及 baseline 的比較（#15）、LSTM 的輸入視窗比較（#8 的 LSTM 部分）與高濃度時段檢查。
 
 ## AI 使用聲明（#20 彙整用）
 
-LSTM 部分的程式、測試、圖表與本段草稿由 Claude Code（Claude Opus 5.5）協助撰寫，各次提示與人工判斷記錄在對應 commit 的 `AI-*` 與 `Human-Judgment` 欄位。
+LSTM 部分的程式、測試、圖表與本段草稿由 Claude Code（Claude Opus 5.5、5.6）協助撰寫，各次提示與人工判斷記錄在對應 commit 的 `AI-*` 與 `Human-Judgment` 欄位。
+
+## 引用（#20 彙整用）
+
+- S. Hochreiter and J. Schmidhuber, "Long Short-Term Memory," *Neural Computation*, 9(8), 1735–1780, 1997. [doi:10.1162/neco.1997.9.8.1735](https://doi.org/10.1162/neco.1997.9.8.1735)
+- F. A. Gers, J. Schmidhuber, and F. Cummins, "Learning to Forget: Continual Prediction with LSTM," *Neural Computation*, 12(10), 2451–2471, 2000. [doi:10.1162/089976600300015015](https://doi.org/10.1162/089976600300015015)
+- W. Zaremba, I. Sutskever, and O. Vinyals, "Recurrent Neural Network Regularization," 2014. [arXiv:1409.2329](https://arxiv.org/abs/1409.2329)
+- D. P. Kingma and J. Ba, "Adam: A Method for Stochastic Optimization," *ICLR*, 2015. [arXiv:1412.6980](https://arxiv.org/abs/1412.6980)
